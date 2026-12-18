@@ -11,6 +11,14 @@ This changelog is written in Org syntax, like the rest of the project's document
 
 ** [Unreleased]
 
+** [0.2.0] -- 2026-12-18
+
+*** Fixed
+
+- Inline image previews (=image_preview_path=) are only returned for
+  files that exist on disk, so missing or non-image targets render
+  as plain Org links instead of empty placeholders.
+
 ** [0.1.0] -- 2026-12-18
 
 *** Added
