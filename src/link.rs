@@ -143,7 +143,11 @@ pub fn image_preview_path(source_file: &Path, link: &Link) -> Option<PathBuf> {
     if let LinkTarget::File { path, .. } = &c.target {
         if is_image_path(path) {
             if let Resolution::File { path, .. } = resolve(source_file, &c) {
-                return Some(path);
+                // Only preview when the file actually exists; a
+                // missing/non-image target renders as plain link text.
+                if path.is_file() {
+                    return Some(path);
+                }
             }
         }
     }
@@ -231,15 +235,21 @@ mod tests {
 
     #[test]
     fn image_preview_needs_bare_image_file_link() {
-        let src = "[[./pic.png]] and [[./pic.png][a pic]] and [[./notes.org]]\n";
+        let dir = std::env::temp_dir().join(format!("orgpaper-link-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pic.png"), b"not really a png").unwrap();
+        let src =
+            "[[./pic.png]] and [[./pic.png][a pic]] and [[./notes.org]] and [[./missing.png]]\n";
         let doc = orgcst::parse(src);
-        let file = Path::new("/x/a.org");
+        let file = dir.join("a.org");
         let previews: Vec<_> = doc
             .links()
-            .filter_map(|l| image_preview_path(file, &l))
+            .filter_map(|l| image_preview_path(&file, &l))
             .collect();
-        assert_eq!(previews.len(), 1);
+        assert_eq!(previews.len(), 1, "{previews:?}");
         assert!(previews[0].ends_with("pic.png"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
