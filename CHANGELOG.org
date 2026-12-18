@@ -1,0 +1,26 @@
+#+title: Changelog
+#+language: en
+
+* Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [[https://keepachangelog.com/en/1.1.0/][Keep a Changelog]], and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Versioning]].
+
+This changelog is written in Org syntax, like the rest of the project's documentation (=README.org=); versions are marked as =** [x.y.z] -- date= headings instead of Markdown ones.
+
+** [Unreleased]
+
+** [0.1.0] -- 2026-12-18
+
+*** Added
+
+- Initial release of =orgpaper-core=: the pure domain core behind Org
+  Paper, with no I/O or GUI dependencies.
+- Org entry model and extraction over the lossless =orgcst= parser
+  (=Entry=, =TimestampData=, =Priority=, =EntryRef= identity across reparses).
+- Agenda queries as pure functions over extracted entries, with bounded repeater occurrence generation.
+- Structural editing operations returning updated text with line-level edits: TODO state changes with =org-log-done= handling, priorities, tags, properties, planning lines, statistics cookies, clocks, and subtree archiving.
+- Table alignment, structural row/column operations, and the safe =#+TBLFM:= formula DSL (Elisp/Calc formulas are rejected, never executed).
+- Capture template expansion (=%?=, =%U=, =%i=, =%a=, =%<fmt>=, and prompts) with insertion under a headline or at the end of a file.
+- Link resolution (=file:=, =id:=, fuzzy, and URL links; =elisp:=/=shell:= links are never executed) and spellcheck tokenization for Latin and Cyrillic text.

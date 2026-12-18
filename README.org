@@ -1,0 +1,31 @@
+#+title: orgpaper-core
+#+author: Vadym-Valdis Yudaiev
+#+language: en
+
+The core library behind [[https://github.com/orgpaper/orgpaper][Org Paper]]. It handles Org data, agenda queries, editing operations, tables, capture templates, links, and spell checking.
+
+It uses [[https://github.com/orgpaper/orgcst][orgcst]] (our fork of =vbuzin/orgcst=) to parse Org files while preserving the original text and source positions.
+
+The crate has no I/O or GUI dependencies. Files on disk remain the source of truth. The core works with text and extracted entries, leaving file access and UI behavior to the application.
+
+* Layout
+
+- =model= :: Entry data structures, timestamps, priorities, and extraction from orgcst. Includes =EntryRef= for keeping track of entries across reparses.
+- =agenda= :: Queries for Today, Upcoming, Anytime, Someday, All, and Logbook. Repeater occurrences are generated within defined limits.
+- =ops= :: Text editing operations. Each operation takes text and returns the updated text together with the edits made. Used by both the file service and editor buffer.
+- =table= :: Table alignment using orgcst, row and column operations, and a safe =#+TBLFM:= formula DSL. Elisp and Calc expressions are not supported.
+- =capture= :: Capture template expansion, including =%?=, =%U=, =%i=, =%a=, =%<fmt>=, and prompts. Supports insertion under a headline or at the end of a file.
+- =spell= :: Spellcheck tokenization for Latin and Cyrillic text. Uses orgcst source ranges to skip Org syntax and other excluded content. Spell checking is provided through the =SpellChecker= trait.
+- =link= :: Resolution of =file:=, =id:=, fuzzy, and URL links, as well as inline image detection. =elisp:= and =shell:= links are never executed.
+- =date= :: Date arithmetic without timezone handling.
+- =config= :: =CoreConfig= with TODO sequences, =org-log-done=, warning days, tag inheritance, tag alignment, and agenda settings.
+
+* Differences from Emacs defaults
+
+- =org-log-done= defaults to =None= (the Emacs default): marking an entry =DONE= writes no =CLOSED= timestamp. Set =org-log-done = "time"= or =org-log-done = "note"= in =init.org= to log completion times. Agenda deduplication is enabled by default.
+- Drawers are folded by default in the GUI. This is an editor behavior, not part of the core.
+- The formula DSL includes additional aliases such as =sum= and =mean=, and supports =lookup()=.
+
+* License
+
+Apache-2.0.

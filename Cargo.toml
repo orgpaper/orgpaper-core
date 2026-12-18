@@ -1,0 +1,17 @@
+[package]
+name = "orgpaper-core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Domain core for Org Paper: Org entry model, agenda queries, structural operations, table formulas, capture and spellcheck tokenization over orgcst. No I/O, no GUI."
+repository = "https://github.com/orgpaper/orgpaper-core"
+
+[dependencies]
+orgcst = { path = "../orgcst" }
+unicode-script = "0.5"
+unicode-width = "0.2"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
