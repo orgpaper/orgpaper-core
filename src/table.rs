@@ -2012,11 +2012,7 @@ mod tests {
             out.edited.text
         );
         // The other row is left alone (stale value preserved).
-        assert!(
-            out.edited.text.contains("99"),
-            "{}",
-            out.edited.text
-        );
+        assert!(out.edited.text.contains("99"), "{}", out.edited.text);
         assert!(
             out.edited
                 .text
