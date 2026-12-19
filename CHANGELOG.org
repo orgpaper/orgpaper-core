@@ -11,6 +11,15 @@ This changelog is written in Org syntax, like the rest of the project's document
 
 ** [Unreleased]
 
+** [0.2.1] -- 2026-12-19
+
+*** Fixed
+
+- Checkbox toggles at an item's start offset (what GUI checkbox
+  clicks pass) hit that item instead of a shorter previous sibling
+  whose range ends at the same offset: =smallest_item_at= now
+  picks by greatest start, then innermost length.
+
 ** [0.2.0] -- 2026-12-18
 
 *** Fixed
