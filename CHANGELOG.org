@@ -11,6 +11,51 @@ This changelog is written in Org syntax, like the rest of the project's document
 
 ** [Unreleased]
 
+** [0.3.0] -- 2026-12-20
+
+*** Added
+
+- Links: =CUSTOM_ID= resolution (=find_custom_id= over the
+  heading's own property, =SearchOption::CustomId= for
+  =file::#id= searches) and standalone coderef resolution in the
+  current buffer. =#+LINK:= abbrev expansion at follow time
+  (=expand_link_abbrev= / =resolve_with_abbrevs=: =%s= verbatim,
+  =%h= percent-encoded, bare template appends the tag, =%(fn)=
+  forms refused — code is never executed). Angle-link raw text  (=<https://…>=) is classified correctly again (brackets
+  stripped in =classify_link_for=). =normalize_title= is public
+  for cross-file fuzzy matching, and =regexp_looks_like_regexp=
+  lets the app warn when a =::/regexp/= pattern is searched
+  literally (matching stays substring in v1 by design).
+- Capture: per-occurrence prompts (=PromptRequest= /
+  =PromptKind= with stable =prompt#N:label= keys; identical
+  labels are asked separately), =%\N= (ordinary prompts) and
+  =%\*N= (all prompts) back-references, specialized prompt
+  forms (=%^{prompt}X= for g/G/t/T/u/U/C/L and =%^{PROP}p=),
+  =%^{prompt|default|completions…}= split, =\%= literal
+  percent, =%i= line-prefix repetition, =%[file]= via
+  service-preloaded =ctx.files= (inserted verbatim, never
+  rescanned; missing preload errors the whole capture), and
+  link-at-point / kill-ring / clipboard contexts
+  (=%a %A %l %L=, a limited =%:keyword= set, =%c=, =%x=, =%^C=,
+  =%^L=) fed through =CaptureCtx=. Inserted values are never
+  rescanned for escapes.
+- Priorities: =cycle_priority= and =priority_range_values=
+  honor the document's =#+PRIORITIES:= range (numeric and
+  letter ranges, None slot, wrap-around; absent/malformed
+  declarations fall back to A..C/B) and =Priority::label=
+  renders bare chip labels.
+
+*** Changed
+
+- Image previews: described links (= [[file:img.png][caption]]=)
+  now preview (the editor shows the description as the caption);
+  =.avif= joins the image extension set.
+
+*** Fixed
+
+- Angle links (=<https://…>=) misclassified as fuzzy headings
+  named "<https://…>" and never opened.
+
 ** [0.2.1] -- 2026-12-19
 
 *** Fixed
