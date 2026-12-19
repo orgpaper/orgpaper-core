@@ -1,13 +1,25 @@
-//! Org capture templates (v1 subset) and insertion into documents.
+//! Org capture templates and insertion into documents.
 //!
-//! Supported escapes: `%? %U %T %u %t %i %n %f %F %<fmt>` and the
-//! prompt forms `%^{prompt|default}`, `%^g`, `%^t`/`%^T`/`%^u`/`%^U`
-//! (answered through `prompt_answers`, otherwise recorded in
-//! [`Expanded::prompts`] for the UI to ask and re-expand). The
-//! context escapes `%a %A %l %L %c %x %k %K` have no context source
-//! in this app (no annotation/link/clock/kill-ring/clipboard
-//! plumbing) and are errors, like `%(sexp)`, `%[file]` and
-//! `%:keyword`.
+//! Escape compatibility with Emacs Org (see docs/capture.org for the
+//! full matrix): timestamps `%t %T %u %U %<fmt>` (the context carries
+//! local wall-clock time), `%?`, `%i` (with the template line prefix
+//! repeated on continuation lines), `\%` (literal percent; `%%` is
+//! an Org Paper extension), `%n`, `%f`, `%F`, prompts
+//! `%^{prompt|default|completions…}` plus the specialized `X` forms
+//! (`g/G/t/T/u/U/C/L/p` after `}` and the bare `%^g`/`%^t`/… forms),
+//! back-references `%\N` (ordinary prompts only) and `%\*N` (all
+//! prompts), `%[file]` (contents preloaded by the service into
+//! `ctx.files`, inserted verbatim — never rescanned, a conscious
+//! deviation: Emacs would feed the result to `%(sexp)`),
+//! link-at-point contexts `%a %A %l %L` and the limited
+//! `%:keyword` set {link, description, annotation}, and
+//! `%c`/`%x` from a kill-ring/clipboard snapshot taken at capture
+//! start. Inserted values are never rescanned for escapes.
+//!
+//! Deliberate refusals: `%(sexp)` (code execution, any form) and
+//! `%k`/`%K` (Org Paper has no global active-clock state to answer
+//! them from). Unknown escapes and missing contexts are errors,
+//! never silent empty substitutions.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,14 +29,80 @@ use orgcst::{AstNode, Headline};
 use crate::config::CoreConfig;
 use crate::date::{Date, DateTime, month_short};
 
+/// Link-at-point context for `%a %A %l %L` and `%:keyword`: the
+/// link under the caret when capture was invoked (a deliberate
+/// subset of Emacs `org-store-link`, which can also come from
+/// non-Org buffers and message modes this app does not have).
+#[derive(Debug, Clone, Default)]
+pub struct CaptureLink {
+    pub raw_target: String,
+    pub description: String,
+    /// `[[raw][description]]`, or `[[raw]]` without a description.
+    pub annotation: String,
+    /// The link in literal bracket form (same text as annotation).
+    pub literal: String,
+    /// Link content without brackets: description, else the target.
+    pub content: String,
+}
+
+/// What kind of prompt an occurrence is (drives UI affordances:
+/// date parsing, tag/property completion, kill-ring picker).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptKind {
+    Text,
+    Tags,
+    Date {
+        active: bool,
+        with_time: bool,
+    },
+    /// `%^{NAME}p`: ask for the value of Org property NAME.
+    Property(String),
+    KillClipboard {
+        as_link: bool,
+    },
+    LinkDescription,
+}
+
+/// One unanswered prompt occurrence. Occurrences are distinct even
+/// when their labels repeat (two `%^{Name}` ask twice, as in Emacs);
+/// `key` is the stable per-occurrence answer key (`prompt#3:Name`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptRequest {
+    pub key: String,
+    pub label: String,
+    pub default: String,
+    pub completions: Vec<String>,
+    pub kind: PromptKind,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CaptureCtx {
+    /// Local wall-clock moment for timestamps (the service supplies
+    /// the platform timezone offset; core stays timezone-free).
     pub now: Option<DateTime>,
     pub initial: String,
     pub file: Option<PathBuf>,
     pub user: String,
-    /// Answers to `%^{…}` / `%^g` prompts, keyed by prompt text.
+    /// Answers keyed by [`PromptRequest::key`] from a prior expansion.
     pub prompt_answers: HashMap<String, String>,
+    /// `%[file]` contents preloaded by the service, keyed by the
+    /// path as written in the template.
+    pub files: HashMap<String, String>,
+    /// Link at the caret when capture launched, if any.
+    pub link: Option<CaptureLink>,
+    /// Kill-ring head snapshot at capture start (`%c`).
+    pub kill_ring_head: Option<String>,
+    /// System clipboard snapshot at capture start (`%x`; a conscious
+    /// extension of Emacs' X clipboard to any platform clipboard).
+    pub clipboard: Option<String>,
+    /// Limited `%:keyword` values ({link, description, annotation}).
+    pub link_keywords: HashMap<String, String>,
+    /// Property names offered as completions for `%^{PROP}p`.
+    pub property_completions: Vec<String>,
+    /// Directory relative `%[file]` paths resolve against: the
+    /// directory of the buffer capture was invoked from (the GUI
+    /// analogue of Emacs `default-directory`), set by the app.
+    pub base_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +110,67 @@ pub struct Expanded {
     pub text: String,
     /// Byte offset of `%?` inside `text`, when present.
     pub cursor: Option<usize>,
-    /// Prompts the UI should ask (in order), when unanswered.
-    pub prompts: Vec<String>,
+    /// Unanswered prompt occurrences, in template order.
+    pub prompts: Vec<PromptRequest>,
+}
+
+/// Occurrence bookkeeping for one expansion pass: each prompt
+/// occurrence gets a stable key, a resolved value (answer or
+/// default), and a slot in the ordinary (`%\N`) and/or all
+/// (`%\*N`) back-reference pools.
+struct PromptBook<'a> {
+    answers: &'a HashMap<String, String>,
+    prompts: Vec<PromptRequest>,
+    ordinary: Vec<String>,
+    all: Vec<String>,
+    occ: usize,
+}
+
+impl PromptBook<'_> {
+    fn ask(
+        &mut self,
+        label: &str,
+        default: &str,
+        completions: Vec<String>,
+        kind: PromptKind,
+        ordinary: bool,
+    ) -> String {
+        self.occ += 1;
+        let key = format!("prompt#{}:{label}", self.occ);
+        let val = match self.answers.get(&key) {
+            Some(v) => v.clone(),
+            None => {
+                self.prompts.push(PromptRequest {
+                    key: key.clone(),
+                    label: label.to_string(),
+                    default: default.to_string(),
+                    completions,
+                    kind,
+                });
+                default.to_string()
+            }
+        };
+        self.all.push(val.clone());
+        if ordinary {
+            self.ordinary.push(val.clone());
+        }
+        val
+    }
+}
+
+fn kill_default(ctx: &CaptureCtx) -> String {
+    ctx.kill_ring_head
+        .clone()
+        .or_else(|| ctx.clipboard.clone())
+        .unwrap_or_default()
+}
+
+fn wrap_as_link(v: &str) -> String {
+    if v.is_empty() || v.starts_with("[[") {
+        v.to_string()
+    } else {
+        format!("[[{v}]]")
+    }
 }
 
 fn fmt_time(fmt: &str, now: DateTime) -> String {
@@ -114,31 +251,50 @@ fn stamp(now: DateTime, active: bool, with_time: bool) -> String {
 }
 
 /// Expand a capture template.
+///
+/// Single pass over the template text only: values inserted from
+/// contexts (prompt answers, `%i`, `%[file]` contents, link
+/// annotations) are never rescanned for escapes, so a `%?` inside
+/// any of them stays literal text.
 pub fn expand(template: &str, ctx: &CaptureCtx) -> Result<Expanded, String> {
     let now = ctx
         .now
         .unwrap_or(DateTime::new(Date::new(1970, 1, 1).unwrap(), None));
     let mut out = String::with_capacity(template.len());
     let mut cursor: Option<usize> = None;
-    let mut prompts: Vec<String> = Vec::new();
-    let chars: Vec<char> = template.chars().collect();
-    let mut i = 0;
-    let answer = |prompts: &mut Vec<String>, key: &str, default: &str| -> String {
-        match ctx.prompt_answers.get(key) {
-            Some(v) => v.clone(),
-            None => {
-                if !prompts.iter().any(|p| p == key) {
-                    prompts.push(key.to_string());
-                }
-                default.to_string()
-            }
-        }
+    let mut book = PromptBook {
+        answers: &ctx.prompt_answers,
+        prompts: Vec::new(),
+        ordinary: Vec::new(),
+        all: Vec::new(),
+        occ: 0,
     };
+    // Literal template text on the current line, for the `%i`
+    // continuation prefix. Escapes do not extend it.
+    let mut line_prefix = String::new();
+    let chars: Vec<char> = template.chars().collect();
+    let mut i = 0usize;
     while i < chars.len() {
         let c = chars[i];
         i += 1;
+        if c == '\\' {
+            if chars.get(i) == Some(&'%') {
+                out.push('%');
+                line_prefix.push('%');
+                i += 1;
+            } else {
+                out.push('\\');
+                line_prefix.push('\\');
+            }
+            continue;
+        }
         if c != '%' {
             out.push(c);
+            if c == '\n' {
+                line_prefix.clear();
+            } else {
+                line_prefix.push(c);
+            }
             continue;
         }
         let Some(&esc) = chars.get(i) else {
@@ -147,7 +303,10 @@ pub fn expand(template: &str, ctx: &CaptureCtx) -> Result<Expanded, String> {
         };
         i += 1;
         match esc {
-            '%' => out.push('%'),
+            '%' => {
+                out.push('%');
+                line_prefix.push('%');
+            }
             '?' => {
                 if cursor.is_none() {
                     cursor = Some(out.len());
@@ -157,13 +316,71 @@ pub fn expand(template: &str, ctx: &CaptureCtx) -> Result<Expanded, String> {
             'T' => out.push_str(&stamp(now, true, true)),
             'u' => out.push_str(&stamp(now, false, false)),
             't' => out.push_str(&stamp(now, true, false)),
-            'i' => out.push_str(&ctx.initial),
-            // No annotation/link/clock/kill-ring/clipboard contexts
-            // exist (%a %A %l %L %c %x %k %K): unsupported, like the
-            // other missing escapes below.
-            'a' | 'A' | 'l' | 'L' | 'c' | 'x' | 'k' | 'K' => {
+            'i' => {
+                let init = &ctx.initial;
+                if line_prefix.is_empty() || !init.contains('\n') {
+                    out.push_str(init);
+                } else {
+                    // Repeat the template line's prefix at the start
+                    // of every continuation line of `%i` (Emacs).
+                    let parts: Vec<&str> = init.split('\n').collect();
+                    let last = parts.len() - 1;
+                    for (idx, part) in parts.iter().enumerate() {
+                        if idx > 0 {
+                            out.push('\n');
+                            let trailing_empty =
+                                idx == last && part.is_empty() && init.ends_with('\n');
+                            if !trailing_empty {
+                                out.push_str(&line_prefix);
+                            }
+                        }
+                        out.push_str(part);
+                    }
+                }
+            }
+            'a' | 'l' | 'L' => {
+                let Some(link) = &ctx.link else {
+                    return Err(format!(
+                        "unsupported capture escape %{esc} (no link at point in Org Paper)"
+                    ));
+                };
+                out.push_str(match esc {
+                    'a' => &link.annotation,
+                    'l' => &link.literal,
+                    _ => &link.content,
+                });
+            }
+            'A' => {
+                let Some(link) = &ctx.link else {
+                    return Err(
+                        "unsupported capture escape %A (no link at point in Org Paper)".into(),
+                    );
+                };
+                let raw = link.raw_target.clone();
+                let v = book.ask(
+                    "Link description",
+                    &link.description,
+                    Vec::new(),
+                    PromptKind::LinkDescription,
+                    false,
+                );
+                if v.is_empty() {
+                    out.push_str(&format!("[[{raw}]]"));
+                } else {
+                    out.push_str(&format!("[[{raw}][{v}]]"));
+                }
+            }
+            'c' => match &ctx.kill_ring_head {
+                Some(v) => out.push_str(v),
+                None => return Err("unsupported capture escape %c (kill ring is empty)".into()),
+            },
+            'x' => match &ctx.clipboard {
+                Some(v) => out.push_str(v),
+                None => return Err("unsupported capture escape %x (clipboard is empty)".into()),
+            },
+            'k' | 'K' => {
                 return Err(format!(
-                    "unsupported capture escape %{esc} (no such context in Org Paper)"
+                    "unsupported capture escape %{esc} (Org Paper has no global active-clock state in v1)"
                 ));
             }
             'n' => out.push_str(&ctx.user),
@@ -209,40 +426,206 @@ pub fn expand(template: &str, ctx: &CaptureCtx) -> Result<Expanded, String> {
                             return Err("unterminated %^{…} in capture template".into());
                         }
                         let inner: String = chars[start..i].iter().collect();
-                        i += 1;
-                        let (prompt, default) = match inner.split_once('|') {
-                            Some((p, d)) => (p.trim().to_string(), d.to_string()),
-                            None => (inner.trim().to_string(), String::new()),
+                        i += 1; // consume '}'
+                        // Optional specialized-kind suffix: g G t T u U C L p.
+                        let suffix = chars
+                            .get(i)
+                            .filter(|c| {
+                                matches!(c, 'g' | 'G' | 't' | 'T' | 'u' | 'U' | 'C' | 'L' | 'p')
+                            })
+                            .copied();
+                        if suffix.is_some() {
+                            i += 1;
+                        }
+                        let mut parts = inner.split('|');
+                        let label = parts.next().unwrap_or("").trim().to_string();
+                        let default_part = parts.next().map(|s| s.to_string());
+                        let completions: Vec<String> =
+                            parts.map(|s| s.trim().to_string()).collect();
+                        let named = |label: &str, fallback: &str| -> String {
+                            if label.is_empty() {
+                                fallback.to_string()
+                            } else {
+                                label.to_string()
+                            }
                         };
-                        let v = answer(&mut prompts, &prompt, &default);
-                        out.push_str(&v);
+                        let (prompt_label, def, comps, pkind, ordinary) = match suffix {
+                            Some('g') | Some('G') => (
+                                named(&label, "Tags"),
+                                default_part.unwrap_or_default(),
+                                completions,
+                                PromptKind::Tags,
+                                false,
+                            ),
+                            Some(k @ ('t' | 'T' | 'u' | 'U')) => {
+                                let active = k.is_ascii_lowercase();
+                                let with_time = k.is_ascii_uppercase();
+                                (
+                                    named(&label, "Date"),
+                                    default_part.unwrap_or_else(|| stamp(now, active, with_time)),
+                                    completions,
+                                    PromptKind::Date { active, with_time },
+                                    false,
+                                )
+                            }
+                            Some('C') => (
+                                named(&label, "Kill/clipboard"),
+                                default_part.unwrap_or_else(|| kill_default(ctx)),
+                                completions,
+                                PromptKind::KillClipboard { as_link: false },
+                                false,
+                            ),
+                            Some('L') => (
+                                named(&label, "Kill/clipboard"),
+                                default_part.unwrap_or_else(|| kill_default(ctx)),
+                                completions,
+                                PromptKind::KillClipboard { as_link: true },
+                                false,
+                            ),
+                            Some('p') => (
+                                label.clone(),
+                                default_part.unwrap_or_default(),
+                                if completions.is_empty() {
+                                    ctx.property_completions.clone()
+                                } else {
+                                    completions
+                                },
+                                PromptKind::Property(label.clone()),
+                                false,
+                            ),
+                            _ => (
+                                label.clone(),
+                                default_part.unwrap_or_default(),
+                                completions,
+                                PromptKind::Text,
+                                true,
+                            ),
+                        };
+                        let v = book.ask(&prompt_label, &def, comps, pkind, ordinary);
+                        if suffix == Some('L') {
+                            out.push_str(&wrap_as_link(&v));
+                        } else {
+                            out.push_str(&v);
+                        }
                     }
                     'g' | 'G' => {
                         i += 1;
-                        let v = answer(&mut prompts, "Tags", "");
+                        let v = book.ask("Tags", "", Vec::new(), PromptKind::Tags, false);
                         out.push_str(&v);
                     }
                     't' | 'T' | 'u' | 'U' => {
                         i += 1;
                         let active = kind == 't' || kind == 'T';
                         let with_time = kind == 'T' || kind == 'U';
-                        let default = stamp(now, active, with_time);
-                        let v = answer(&mut prompts, "Date", &default);
+                        let def = stamp(now, active, with_time);
+                        let v = book.ask(
+                            "Date",
+                            &def,
+                            Vec::new(),
+                            PromptKind::Date { active, with_time },
+                            false,
+                        );
                         out.push_str(&v);
+                    }
+                    'C' | 'L' => {
+                        i += 1;
+                        let as_link = kind == 'L';
+                        let def = kill_default(ctx);
+                        let v = book.ask(
+                            "Kill/clipboard",
+                            &def,
+                            Vec::new(),
+                            PromptKind::KillClipboard { as_link },
+                            false,
+                        );
+                        if as_link {
+                            out.push_str(&wrap_as_link(&v));
+                        } else {
+                            out.push_str(&v);
+                        }
                     }
                     other => return Err(format!("unsupported capture escape %^{other}")),
                 }
             }
-            '(' => return Err("%(sexp) capture escapes need Elisp and are unsupported".into()),
-            '[' => return Err("%[file] capture escapes are unsupported in v1".into()),
-            ':' => return Err("%:keyword capture escapes are unsupported in v1".into()),
+            '(' => {
+                return Err(
+                    "%(sexp) capture escapes need Elisp execution and are refused in v1".into(),
+                );
+            }
+            '[' => {
+                let start = i;
+                while i < chars.len() && chars[i] != ']' {
+                    i += 1;
+                }
+                if i >= chars.len() {
+                    return Err("unterminated %[…] in capture template".into());
+                }
+                let path: String = chars[start..i].iter().collect();
+                i += 1; // consume ']'
+                match ctx.files.get(&path) {
+                    Some(content) => out.push_str(content),
+                    None => {
+                        return Err(format!(
+                            "%[{path}] was not preloaded by the service (missing or unreadable file)"
+                        ));
+                    }
+                }
+            }
+            ':' => {
+                let start = i;
+                while i < chars.len()
+                    && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '-')
+                {
+                    i += 1;
+                }
+                if start == i {
+                    return Err("malformed %: capture escape (no keyword)".into());
+                }
+                let kw: String = chars[start..i].iter().collect();
+                match ctx.link_keywords.get(&kw) {
+                    Some(v) => out.push_str(v),
+                    None => {
+                        return Err(format!(
+                            "%:{kw} is not available in this capture context (supported: link, description, annotation)"
+                        ));
+                    }
+                }
+            }
+            '\\' => {
+                // %\N (ordinary prompts) / %\*N (all prompts).
+                let all = if chars.get(i) == Some(&'*') {
+                    i += 1;
+                    true
+                } else {
+                    false
+                };
+                let start = i;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if start == i {
+                    return Err("malformed %\\ capture escape (expected a number)".into());
+                }
+                let digits: String = chars[start..i].iter().collect();
+                let n: usize = digits.parse().unwrap_or(0);
+                let pool = if all { &book.all } else { &book.ordinary };
+                match n.checked_sub(1).and_then(|idx| pool.get(idx)).cloned() {
+                    Some(v) => out.push_str(&v),
+                    None => {
+                        let star = if all { "*" } else { "" };
+                        return Err(format!(
+                            "%\\{star}{n} refers to prompt {n}, which this template has not asked"
+                        ));
+                    }
+                }
+            }
             other => return Err(format!("unknown capture escape %{other}")),
         }
     }
     Ok(Expanded {
         text: out,
         cursor,
-        prompts,
+        prompts: book.prompts,
     })
 }
 
@@ -399,14 +782,182 @@ mod tests {
     #[test]
     fn prompts_and_reexpansion() {
         let e = expand("* %^{Task|Untitled} %^g", &ctx()).unwrap();
-        assert_eq!(e.prompts, vec!["Task".to_string(), "Tags".to_string()]);
+        let labels: Vec<&str> = e.prompts.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(labels, vec!["Task", "Tags"]);
         assert!(e.text.contains("Untitled"));
         let mut c = ctx();
-        c.prompt_answers.insert("Task".into(), "Call mom".into());
-        c.prompt_answers.insert("Tags".into(), ":family:".into());
+        c.prompt_answers
+            .insert("prompt#1:Task".into(), "Call mom".into());
+        c.prompt_answers
+            .insert("prompt#2:Tags".into(), ":family:".into());
         let e2 = expand("* %^{Task|Untitled} %^g", &c).unwrap();
         assert_eq!(e2.text, "* Call mom :family:");
         assert!(e2.prompts.is_empty());
+    }
+
+    #[test]
+    fn repeated_prompts_are_distinct_occurrences() {
+        let mut c = ctx();
+        c.prompt_answers
+            .insert("prompt#1:Name".into(), "Ada".into());
+        c.prompt_answers
+            .insert("prompt#2:Name".into(), "Bob".into());
+        let e = expand("%^{Name} %^{Name}", &c).unwrap();
+        assert_eq!(e.text, "Ada Bob");
+        assert!(e.prompts.is_empty());
+        // Unanswered: two prompts, two keys.
+        let e = expand("%^{Name} %^{Name}", &ctx()).unwrap();
+        assert_eq!(e.prompts.len(), 2);
+        assert_ne!(e.prompts[0].key, e.prompts[1].key);
+    }
+
+    #[test]
+    fn prompt_backreferences() {
+        // %\N counts ordinary prompts only; %\*N counts all.
+        let mut c = ctx();
+        c.prompt_answers.insert("prompt#1:A".into(), "ANS".into());
+        c.prompt_answers.insert("prompt#2:Tags".into(), "T".into());
+        let e = expand("%^{A|one} %^g %\\1 %\\*2", &c).unwrap();
+        assert_eq!(e.text, "ANS T ANS T");
+        assert!(expand("%\\2", &ctx()).is_err());
+        assert!(expand("%\\*1", &ctx()).is_err());
+    }
+
+    #[test]
+    fn specialized_prompt_suffixes_are_consumed() {
+        let e = expand("%^{Birthday}t %^{Topic}g", &ctx()).unwrap();
+        assert!(!e.text.contains("Birthday"), "{}", e.text);
+        assert_eq!(e.prompts.len(), 2);
+        assert_eq!(e.prompts[0].label, "Birthday");
+        assert!(matches!(
+            e.prompts[0].kind,
+            PromptKind::Date {
+                active: true,
+                with_time: false
+            }
+        ));
+        assert_eq!(e.prompts[1].label, "Topic");
+        assert_eq!(e.prompts[1].kind, PromptKind::Tags);
+    }
+
+    #[test]
+    fn prompt_default_and_completions() {
+        let e = expand("%^{Pick|def|alpha|beta}", &ctx()).unwrap();
+        assert_eq!(e.text, "def");
+        assert_eq!(e.prompts[0].default, "def");
+        assert_eq!(e.prompts[0].completions, vec!["alpha", "beta"]);
+    }
+
+    #[test]
+    fn property_prompt_kind() {
+        let mut c = ctx();
+        c.property_completions = vec!["Effort".into()];
+        let e = expand("%^{Effort}p", &c).unwrap();
+        assert_eq!(e.prompts[0].kind, PromptKind::Property("Effort".into()));
+        assert_eq!(e.prompts[0].completions, vec!["Effort"]);
+        assert_eq!(e.text, "");
+    }
+
+    #[test]
+    fn literal_percent_forms() {
+        // \% is the Emacs literal-percent escape; %% is an Org
+        // Paper extension. Neither starts an escape.
+        let e = expand("\\%U %%", &ctx()).unwrap();
+        assert_eq!(e.text, "%U %");
+    }
+
+    #[test]
+    fn initial_content_gets_line_prefix() {
+        let mut c = ctx();
+        c.initial = "one\ntwo".into();
+        let e = expand("- %i", &c).unwrap();
+        assert_eq!(e.text, "- one\n- two");
+        // No prefix when %i starts the line.
+        let e = expand("%i", &c).unwrap();
+        assert_eq!(e.text, "one\ntwo");
+    }
+
+    #[test]
+    fn file_include_is_verbatim_not_rescanned() {
+        let mut c = ctx();
+        c.files.insert("note.txt".into(), "content %U %?".into());
+        let e = expand("* %[note.txt] end", &c).unwrap();
+        assert_eq!(e.text, "* content %U %? end");
+        assert_eq!(e.cursor, None);
+        // Not preloaded -> whole capture errors.
+        assert!(expand("* %[note.txt]", &ctx()).is_err());
+        assert!(expand("* %[note.txt", &ctx()).is_err());
+    }
+
+    #[test]
+    fn inserted_answers_are_not_rescanned() {
+        let mut c = ctx();
+        c.prompt_answers
+            .insert("prompt#1:X".into(), "50%? %U".into());
+        let e = expand("%^{X}", &c).unwrap();
+        assert_eq!(e.text, "50%? %U");
+        assert_eq!(e.cursor, None);
+    }
+
+    fn link_ctx() -> CaptureCtx {
+        let mut c = ctx();
+        c.link = Some(CaptureLink {
+            raw_target: "https://example.com/page".into(),
+            description: "Example".into(),
+            annotation: "[[https://example.com/page][Example]]".into(),
+            literal: "[[https://example.com/page][Example]]".into(),
+            content: "Example".into(),
+        });
+        c.link_keywords
+            .insert("link".into(), "https://example.com/page".into());
+        c.link_keywords
+            .insert("description".into(), "Example".into());
+        c.link_keywords.insert(
+            "annotation".into(),
+            "[[https://example.com/page][Example]]".into(),
+        );
+        c
+    }
+
+    #[test]
+    fn link_context_escapes() {
+        let e = expand("%a|%l|%L|%:link|%:description", &link_ctx()).unwrap();
+        assert_eq!(
+            e.text,
+            "[[https://example.com/page][Example]]|[[https://example.com/page][Example]]|Example|https://example.com/page|Example"
+        );
+        // Unknown keyword fails fast, never empty.
+        assert!(expand("%:url", &link_ctx()).is_err());
+        // %A defaults to the current description, answer replaces it
+        // while keeping the raw target.
+        let e = expand("%A", &link_ctx()).unwrap();
+        assert_eq!(e.text, "[[https://example.com/page][Example]]");
+        assert_eq!(e.prompts[0].label, "Link description");
+        let mut c = link_ctx();
+        c.prompt_answers
+            .insert("prompt#1:Link description".into(), "New desc".into());
+        let e = expand("%A", &c).unwrap();
+        assert_eq!(e.text, "[[https://example.com/page][New desc]]");
+    }
+
+    #[test]
+    fn kill_and_clipboard_escapes() {
+        let mut c = ctx();
+        c.kill_ring_head = Some("killed".into());
+        c.clipboard = Some("clipped".into());
+        let e = expand("%c %x %^C", &c).unwrap();
+        assert_eq!(e.text, "killed clipped killed");
+        assert_eq!(
+            e.prompts[0].kind,
+            PromptKind::KillClipboard { as_link: false }
+        );
+        let e = expand("%^L", &c).unwrap();
+        assert_eq!(e.text, "[[killed]]");
+        let mut c2 = ctx();
+        c2.prompt_answers
+            .insert("prompt#1:Kill/clipboard".into(), "chosen".into());
+        let e = expand("%^L", &c2).unwrap();
+        assert_eq!(e.text, "[[chosen]]");
     }
 
     #[test]
