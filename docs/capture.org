@@ -1,0 +1,212 @@
+#+title: Capture templates
+#+language: en
+#+options: toc:nil num:nil
+
+* Capture
+
+Reference for =orgpaper-core/src/capture.rs= (expansion + insertion)
+and how the application feeds it context.
+
+Status snapshot: 2026-12-19.
+
+** Pipeline
+
+1. Templates live in the app config (=init.org=): one TOML
+   table per template, with =key=, =name=, =file=, optional
+   =headline=, =template=. Defaults shipped are the
+   classic =t= (Task), =s= (Scheduled Task), =l= (Link/Bookmark).
+2. =C-c c= (=org-capture=) opens a minibuffer picker by key;
+   =capture_expand= runs the core expander.
+3. Unanswered prompts (=Expanded.prompts=) are asked one by one in
+   the minibuffer (=PendingCapture= in the app), answers are stored
+   in =CaptureCtx.prompt_answers= keyed by prompt text, and the
+   template is re-expanded.
+4. =capture_add= (service) inserts the expanded text into the
+   target file: under =headline= as its last child (headline created
+   at EOF if absent, entries re-leveled to its level + 1, exactly
+   one blank line before a heading entry), or at EOF when no
+   headline is configured. The file is then opened with the caret
+   at the =%?= position (=Expanded.cursor=).
+
+** Context actually supplied by the app (=capture_ctx=)
+
+| Field            | Value in the GUI today                                  |
+| ---------------- | ------------------------------------------------------- |
+| =now=            | current local date/time                                 |
+| =initial=        | current selection text (=%i=)                           |
+| =file=           | current buffer's file (=%f= / =%F=); none for *scratch* |
+| =user=           | =$USER= env var (=%n=)                                  |
+| =annotation=     | *always empty*                                          |
+| =link=           | *always None*                                           |
+| =clocked_title=  | *always None* (no org-clock link context is tracked)    |
+| =kill_ring_head= | *always None* (editor kill ring is not exposed here)    |
+| =clipboard=      | *always None*                                           |
+
+Consequence: in the GUI, =%a %A %l %L %c %x %k %K= all expand to the
+empty string today, even though the core knows how to insert them.
+They become useful only when a caller supplies the context - which
+the app does not yet do for any capture invocation (there is no
+"capture from link at point", "capture clocked task", or clipboard
+source wired up). The core unit tests exercise them with synthetic
+contexts.
+
+** Escape reference
+
+Supported (Emacs meaning preserved unless noted):
+
+| Escape         | Meaning                                 | Status                                  |
+| -------------- | --------------------------------------- | --------------------------------------- |
+| =%%=           | literal percent sign                    | yes                                     |
+| =%?=           | caret position after insertion          | yes (first one wins)                    |
+| =%t=, =%T=     | active timestamp (date / date + time)   | yes                                     |
+| =%u=, =%U=     | inactive timestamp (date / date + time) | yes                                     |
+| =%<fmt>=       | formatted time                          | partial (see notes below)               |
+| =%i=           | initial content (the selection)         | yes                                     |
+| =%a=, =%A=     | annotation, or stored link              | partial (core yes, GUI empty)           |
+| =%l=           | literal link                            | partial (core yes, GUI empty)           |
+| =%L=           | link contents, no brackets              | partial (core yes, GUI empty)           |
+| =%c=           | kill ring head                          | partial (core yes, GUI empty)           |
+| =%x=           | clipboard contents                      | partial (core yes, GUI empty)           |
+| =%k=           | clocked task title                      | partial (core yes, GUI empty)           |
+| =%K=           | link to clocked task                    | partial (inserts the title, as %k does) |
+| =%n=           | user name                               | yes (from $USER)                        |
+| =%f=, =%F=     | buffer file name / full path            | yes                                     |
+| =%^{prompt}=   | ask for text, optional =\|default= part | partial (no completion table)           |
+| =%^g=, =%^G=   | ask for tags                            | partial (free text, no completion)      |
+| =%^t= variants | ask for a date (=%^T=, =%^u=, =%^U=)    | partial (free text, no picker)          |
+| =%^C=, =%^L=   | choose a kill / clipboard entry         | missing (error)                         |
+| =%^{PROP}p=    | ask for a property value                | missing (error)                         |
+| =%^{PROMPT}X=  | custom-label prompt with kind suffix    | partial (suffix not parsed)             |
+| =%\N=, =%\*N=  | repeat earlier prompt answers           | missing (error)                         |
+| =\%=           | literal percent sign (Emacs)            | missing                                 |
+
+Deviations and quirks in the partial rows:
+
+- =%<fmt>=: seconds (%S) are always "00" (our date-time has no
+  seconds field); unknown format codes are copied through literally.
+- =%i=: no per-line indentation prefixing like Emacs.
+- =%A= does not ask for a description; it behaves exactly like =%a=.
+- =%l= falls back to the annotation when no link is set (Emacs: link
+  only). =%L= inserts the link string as supplied; stripping any
+  brackets is the caller's job.
+- =%^{prompt|default|completion...}=: everything after the first
+  =|= becomes the default text verbatim; there is no completion table.
+- =%^{PROMPT}X= (for example =%^{Birthday}t=): the prompt works,
+  but the trailing kind letter X is left in the output as plain text.
+- Date prompts: an explicitly empty answer inserts empty text, not
+  the default. =%=^G= is not distinguished from =%^g=.
+- =\%= is not honored: the backslash stays literal and % still
+  starts an escape.
+
+Any unsupported or unknown escape fails the whole capture with an
+error shown in the status line. Uncommented =%<...= or =%^{...= (no
+closing bracket) likewise error. There is no partial insertion.
+
+** Missing vs. impossible: the three documented gaps
+
+*** =%[file]= - inserts a file's contents (feasible, medium effort)
+
+Why it is absent today: the core is pure and does no I/O by design
+(=lib.rs=: "No I/O"), so =expand()= cannot read the file. That is a
+layering constraint, not a hard blocker:
+
+- The *service* layer already owns file access. It can pre-load any
+  =%[path]= occurrences and pass contents in via a new
+  =CaptureCtx= field (path -> text), keeping the core pure.
+- Decisions to make first: resolution base for relative paths
+  (target file's directory? =org_dir=? capture-time buffer's
+  directory? Emacs uses =default-directory=), =~/= expansion,
+  missing-file behavior (error the whole capture - recommended,
+  matching the fail-fast policy above), and encoding.
+- Security: the template author is the user themselves (templates
+  live in their own =init.org=), so reading a named local file is
+  within the app's existing trust model - the same reason the
+  editor can open any file. No new exposure class.
+
+This is the most valuable of the three to implement: template
+*fragments* (a shared properties header, a weekly review skeleton)
+are the main real-world use.
+
+*** =%:keyword= - link-type annotation properties (feasible, gated on contexts)
+
+Per the Org manual, =%:keyword= inserts values stored for the
+specific link type the capture was invoked from (bbdb =%:name=,
+gnus =%:group=/mail headers, info =%:file=/=%:node=, w3m =%:url=,
+org-protocol =%:link=/=%:description=, ...). It is *not* about the
+properties of the heading at point - a common misconception.
+
+- Core change is small: add a keyword -> value map to =CaptureCtx=,
+  resolve =%:name= from it (missing keyword -> empty or error;
+  Emacs substitutes empty for unknown annotation properties in the
+  common types - pick error to match our fail-fast style, or empty
+  to match Emacs; decide before implementing).
+- The real work is upstream: the app currently has *no annotation
+  source at all* (=%a= is always empty, see the context table).
+  Until something can store link annotation properties (a
+  "capture from link at point" command, message/info contexts),
+  =%:keyword= would always expand empty. Implementing the escape
+  without the context plumbing is harmless but useless; implement
+  them together or not at all.
+
+*** =%(sexp)= - evaluates an Elisp expression (blocked by architecture)
+
+Emacs evaluates arbitrary Elisp returning a string, *after*
+=%[file]= insertion and other non-interactive escapes have filled
+in placeholders inside the expression. We have no Elisp engine and
+a standing policy of never executing code (table formulas reject
+Elisp/Calc, =elisp:=/=shell:= links are refused), for both safety
+and dependency reasons (orgcst: one dependency; the core: no I/O).
+
+Realistic options, in order of preference:
+
+1. *Keep refusing* (current). Document templates accordingly.
+   Most templates in the wild only need its trivial cases.
+2. *Allowlisted safe subset* - a small, explicitly different
+   dialect: e.g. =(org-id-new)= -> fresh UUID, =(format-time-string
+   FMT)= -> reuse the =%<...>= formatter, =(user-login-name)= -> =$USER=.
+   This diverges from Emacs semantics silently if a user ports a
+   template expecting real Elisp; it must be opt-in per function
+   and documented as "supported expressions", not "Elisp".
+3. *Embed an Elisp interpreter* - rejected: dependency and
+   safety surface are disproportionate for a capture escape.
+
+Note the interaction: option 2 would also need the two-pass
+expansion order (file insertion first, then evaluation), which our
+single-pass expander does not have. That is another reason to do
+it only deliberately.
+
+** Examples
+
+Default shipped templates (init.org):
+
+#+begin_example
+key      = "t"
+name     = "Task (Inbox)"
+file     = "inbox.org"
+headline = "Tasks"
+template = "* TODO %^{Task title}\n:PROPERTIES:\n:CREATED: %U\n:END:\n%?"
+#+end_example
+
+Expanding =t= with a selection "call dentist" and answer
+"Book plumber":
+
+#+begin_example
+,* TODO Book plumber
+:PROPERTIES:
+:CREATED: [2026-12-19 Sat 18:40]
+:END:
+;; caret lands here (%?)
+#+end_example
+
+A template that fails today (whole capture errors, nothing inserted):
+
+#+begin_example
+,* TODO Review %[~/org/templates/review.org] %(org-id-new)
+#+end_example
+
+Target shape after =%[file]= support (file preloaded by the service):
+
+#+begin_example
+,* TODO Review <contents of review.org>
+:ID: <from a supported %(org-id-new) subset, if adopted>
+#+end_example

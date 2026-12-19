@@ -1,0 +1,200 @@
+#+title: Agenda semantics
+#+language: en
+#+options: toc:nil num:nil
+
+* Agenda semantics
+
+This file is the reference for what the core agenda queries do and do
+not do. It describes =orgpaper-core/src/agenda.rs= (the query engine)
+plus the thin mapping the service layer adds on top of it
+(=AgendaHit= in =orgpaper-service=). The application-side panel that
+consumes these views lives in the =orgpaper= repository
+(=docs/agenda.org= there).
+
+Status snapshot: 2026-12-19. The unit tests in =agenda.rs= are the
+executable oracle; if this file and the tests disagree, trust the
+tests and fix this file.
+
+** Where the views come from
+
+The views are the =AgendaView= enum (agenda.rs:38):
+
+| View             | Core semantics                            | Used by UI today     |
+| ---------------- | ----------------------------------------- | -------------------- |
+| =Today=          | overdue + due today + deadline warnings   | modeline counts only |
+| =Week { start }= | 7 days from =start=, day-grouped          | "Agenda" panel tab   |
+| =All=            | every live TODO entry, no date            | "TODOs" panel tab    |
+| =Upcoming{days}= | =today+1 .. today+days= occurrences       | *core only, no UI*   |
+| =Anytime=        | TODO without dates, not someday           | *core only, no UI*   |
+| =Someday=        | TODO whose tag/file matches =someday_tag= | *core only, no UI*   |
+| =Logbook {days}= | =CLOSED:= in the last =days= days         | *core only, no UI*   |
+
+Verdict on the "legacy views" question: after the agenda panel was
+reworked (Week + global TODO list tabs), four views lost their UI
+entry points but kept their core implementation and tests. They are
+*orphaned, not wrong*. =Today= likewise stopped being a panel - it
+now feeds only the modeline text "Agenda N today · M overdue"
+(=workspace.rs= =refresh_stats=). If we ever re-add tabs or custom
+commands, these four are ready-made building blocks; until then they
+exist only as library API.
+
+** Common rules for all views
+
+- *Commented entries never appear*, including children of a
+  =COMMENT= heading (=is_effectively_commented= walks ancestors).
+- *Sorting*: by date, then effective priority rank (numeric
+  cookies sort before letters: rank = the numeric value, so [#0]
+  precedes [#A]), then file path, then byte offset. =Logbook= sorts
+  by date *descending* instead.
+- *Occurrences* are generated arithmetically from the base date
+  (day/week steps jump straight to the window; month/year step in
+  months; hour steps in absolute hours), capped at
+  =MAX_OCCURRENCE_ITERATIONS = 400= steps generated per timestamp
+  per query (the generation jumps near the window first, so the cap
+  bounds the *work per query*, not the reachable date range).
+- *DONE entries* appear only on their *exact* occurrence date
+  (scheduled/deadline carry-over does not apply to them).
+- *Deadline prewarnings*: =deadline_warning_days= (default 14)
+  controls how early an upcoming deadline becomes visible.
+
+** Per-view behavior
+
+*** Today
+
+For each live entry:
+
+- =SCHEDULED= shows its latest occurrence on/before today (overdue
+  carries over without bound - Emacs =org-scheduled-past-days=
+  default 10000, we do not cap it), unless a delay hides it:
+  =-Nd= hides occurrences until the date is N days old; =--Nd=
+  applies only to the *first* occurrence and is nullified once a
+  repeater has fired (org-agenda-get-scheduled rules).
+- =DEADLINE= without repeater shows when the date is <= today, or
+  within the warning window. With a repeater: shows the next
+  occurrence if it is within the warning window, else the latest
+  past occurrence (so an overdue repeating deadline stays visible).
+
+Example (today = 2026-12-15):
+
+#+begin_example
+,* TODO BothDates
+SCHEDULED: <2026-12-15 Tue> DEADLINE: <2026-12-15 Tue>
+#+end_example
+
+Without dedup this entry would produce two Today rows, as Emacs
+does. With dedup (default, see below) it produces one row, kind
+=Deadline=.
+
+*** Week { start }
+
+The panel view. Seven days starting at =start= (the UI always passes
+the Monday of the displayed week):
+
+- =SCHEDULED= occurrences inside the week; an overdue scheduled
+  entry carries onto the *first* day of the week (unless DONE).
+- =DEADLINE= occurrences inside the week *plus warning appearances*
+  on each day from =date - warning_days= to =date - 1= (rendered as
+  "In N d.:" - see the service label mapping below). Occurrences up
+  to =warning_days= past the week end are considered so warnings
+  landing inside the week are generated.
+- *Body timestamps* (plain active timestamps in the entry's own
+  section, e.g. an =Event= heading followed by a timestamp line)
+  appear as =AgendaKind::Timestamp= events, repeater-aware.
+- Kind collisions on the same entry+date are always collapsed
+  (deadline > scheduled > timestamp), regardless of the dedup
+  config - the week grid is a calendar, one cell per entry per day.
+
+*** Upcoming { days }
+
+Occurrences of scheduled/deadline timestamps in =today+1 .. today+days=.
+Repeater filtering follows =future_repeats= (=All= / =Next= =
+only the first future occurrence / =None= = hide repeats, show the
+base date only if it is in the window).
+
+*** Anytime / Someday / All
+
+Flat TODO lists (kind =Todo=, date = today; DONE entries and entries
+without a TODO keyword are excluded):
+
+- =Anytime=: no SCHEDULED, no DEADLINE, and not someday.
+- =Someday=: =is_someday= - a tag equal to =someday_tag= (default
+  ="someday"=, case-insensitive, searched in own+inherited+file tags)
+  *or* the file name containing that fragment.
+- =All=: every live TODO entry, dated or not.
+
+*** Logbook { days }
+
+Entries whose =CLOSED:= date falls in =today-(days-1) .. today=,
+newest first. Note this reads the =CLOSED:= line, *not* LOGBOOK
+drawer state-change lines (those are not modeled - see
+=docs/semantics.org=).
+
+** The dedup deviation (what was that about?)
+
+Emacs shows a scheduled *and* a deadline line for the same entry in
+the agenda; two lines for one task is considered noise here.
+=config.agenda_dedup= (default *true*, Emacs default is off) turns
+that collapsing on. Precisely, =dedup()= in agenda.rs does two
+passes:
+
+1. Collapse per (entry, date): keep one item, preferring
+   Deadline > Scheduled > Closed > Todo > Timestamp.
+2. Collapse per entry: keep only the earliest remaining item
+   (date, then kind rank). So in =Today= an entry appears
+   *at most once*, even if its SCHEDULED occurrence is overdue
+   and its DEADLINE is upcoming: the earlier date wins (ties:
+   deadline).
+
+Scope per view: =Today= applies both passes when the config is on;
+=Upcoming= only collapses exact (entry, date) collisions (an entry
+legitimately appears on several future dates); =Week= always
+collapses per (entry, date), config or not.
+
+Set =agenda_dedup = false= in =init.org= to get Emacs-style
+separate Scheduled/Deadline lines.
+
+** What the service layer adds (AgendaHit)
+
+The core returns =(entry index, kind, date)= triples. The service
+(=service.rs= =agenda()=) enriches them for display:
+
+- *Category*: deepest ancestor's (or own) =:CATEGORY:= property,
+  else the file's =#+CATEGORY:=, else the file stem.
+- *Time label*: =HH:MM= or =HH:MM-HH:MM= from the relevant
+  timestamp (for body-timestamp events, the first body timestamp
+  whose date matches or that repeats). Taken from the *first
+  matching occurrence only* - multi-day/range subtleties are not
+  displayed (see DEFERRED.org in the app repo).
+- *Label*: =Deadline:= / =In N d.:= (warning appearance),
+  =Scheduled:= / =Sched.:= (carried-over scheduled). Repeater counts
+  ("Sched. Nx:") are *not* shown.
+- *File filter*: when =agenda_files= is configured (default
+  =inbox.org=, =agenda.org=), only entries from those files are
+  returned. This filter applies *after* the core query, so counts
+  and lists stay consistent.
+
+** Not implemented (vs. Emacs agenda)
+
+| Feature                                      | Status      | Notes                                         |
+| -------------------------------------------- | ----------- | --------------------------------------------- |
+| Custom agenda commands / block agenda        | missing     | fixed views only                              |
+| Search views (tag/regexp/property search)    | missing     | tag chip filter in UI is a post-filter only   |
+| Clock report grid (=org-agenda-clockreport=) | non-goal v1 | see app-repo DEFERRED.org                     |
+| Habits graph                                 | non-goal v1 | habit interval (.+1d/3d) round-trips lossless |
+| Effort sorting/report                        | missing     | Effort is extracted and indexed, unused       |
+| Diary entries / holidays                     | missing     | diary timestamps dropped in the model         |
+| Timeline view                                | missing     |                                               |
+| Multi-day event markers (=Day 1/7=)          | missing     | first occurrence only                         |
+| =Sched. Nx:= repeater counts                 | missing     | regular labels always                         |
+| Per-group sorting/grouping options           | missing     | single sort rule (above)                      |
+
+Desired example once implemented (custom command would look like the
+Emacs one - shown here only as the target shape):
+
+#+begin_example
+,* TODO Ship it :work:
+SCHEDULED: <2026-12-15 Tue +1w>
+
+;; Emacs (org-agenda-custom-commands): ("t" "Today + next week")
+;;   (agenda "" ((org-agenda-span 14) (org-agenda-start-on-weekday nil)))
+#+end_example

@@ -1520,11 +1520,38 @@ fn special_marker(first_cell: &str) -> Option<char> {
     }
 }
 
-/// Recalculate the table at `start`: evaluate in-cell `=`/`:=` formulas
-/// and `#+TBLFM:` assignments, write results (rounded as Org prints
-/// numbers), and re-align. Runtime errors land in cells as `#ERROR` with
-/// a warning; syntax errors abort with `Err` and write nothing.
+/// Which part of a table a recalculation applies to (the Emacs
+/// `org-table-recalculate` / `org-table-calc-current-TBLFM` split):
+/// the whole table, one row, or the assignments of one `#+TBLFM:` line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecalcScope {
+    /// In-cell formulas everywhere, then every `#+TBLFM:` line.
+    Table,
+    /// Only formulas targeting the row with this all-rows (rules
+    /// included) index: field formulas in the row, plus column
+    /// formulas evaluated for this row alone.
+    Row(usize),
+    /// Only the assignments on the `#+TBLFM:` line starting at this
+    /// byte offset; in-cell formulas are not evaluated.
+    FormulaLine(usize),
+}
+
+/// Recalculate the whole table at `start` (see [`recalc_with_scope`]).
 pub fn recalc_table(text: &str, cfg: &CoreConfig, start: usize) -> Result<RecalcOutcome, OpError> {
+    recalc_with_scope(text, cfg, start, RecalcScope::Table)
+}
+
+/// Recalculate the table at `start` within `scope`: evaluate in-cell
+/// `=`/`:=` formulas and `#+TBLFM:` assignments, write results
+/// (rounded as Org prints numbers), and re-align. Runtime errors land
+/// in cells as `#ERROR` with a warning; syntax errors in the
+/// applicable `#+TBLFM:` text abort with `Err` and write nothing.
+pub fn recalc_with_scope(
+    text: &str,
+    cfg: &CoreConfig,
+    start: usize,
+    scope: RecalcScope,
+) -> Result<RecalcOutcome, OpError> {
     let doc = parse(text, cfg);
     let (table, _) = table_ref(&doc, start)?;
     let grid = grid_of(&doc, &table);
@@ -1631,19 +1658,36 @@ pub fn recalc_table(text: &str, cfg: &CoreConfig, start: usize) -> Result<Recalc
         let _ = warnings;
     };
 
+    // Scope restriction: the data-row index (into `ctx.rows`) a
+    // `RecalcScope::Row` calculation may write to.
+    let scope_row: Option<usize> = match scope {
+        RecalcScope::Row(addr_row) => addr_rows.iter().position(|&r| r == addr_row),
+        _ => None,
+    };
+    let mut had_formulas = false;
+
     // 1) In-cell formulas: cell text `=expr` (field) or `:=expr` (column).
+    // A `FormulaLine` scope applies only its `#+TBLFM:` line, so the
+    // in-cell phase is skipped entirely.
     let mut in_cell: Vec<(usize, usize, bool, String)> = Vec::new();
-    for (r, row) in ctx.rows.iter().enumerate() {
-        for (c, cell) in row.cells.iter().enumerate() {
-            let t = cell.trim();
-            if let Some(rest) = t.strip_prefix(":=") {
-                in_cell.push((r, c, true, rest.to_string()));
-            } else if let Some(rest) = t.strip_prefix('=') {
-                in_cell.push((r, c, false, rest.to_string()));
+    if !matches!(scope, RecalcScope::FormulaLine(_)) {
+        for (r, row) in ctx.rows.iter().enumerate() {
+            for (c, cell) in row.cells.iter().enumerate() {
+                let t = cell.trim();
+                if let Some(rest) = t.strip_prefix(":=") {
+                    in_cell.push((r, c, true, rest.to_string()));
+                } else if let Some(rest) = t.strip_prefix('=') {
+                    in_cell.push((r, c, false, rest.to_string()));
+                }
             }
         }
     }
     for (r, c, whole_col, expr_src) in &in_cell {
+        // `Row` scope: a field formula outside the row is not ours to
+        // evaluate (a column formula still targets the row below).
+        if !whole_col && scope_row.is_some_and(|sr| sr != *r) {
+            continue;
+        }
         let mut lx = Lexer::new(expr_src);
         let expr = match lx.parse_expr() {
             Ok(e) => e,
@@ -1656,7 +1700,7 @@ pub fn recalc_table(text: &str, cfg: &CoreConfig, start: usize) -> Result<Recalc
                 continue;
             }
         };
-        let targets: Vec<usize> = if *whole_col {
+        let mut targets: Vec<usize> = if *whole_col {
             let start = ctx.first_hline_data_idx.map(|i| i + 1).unwrap_or(0);
             (start..ctx.data_len())
                 .filter(|&i| ctx.rows[i].special.is_none())
@@ -1664,6 +1708,10 @@ pub fn recalc_table(text: &str, cfg: &CoreConfig, start: usize) -> Result<Recalc
         } else {
             vec![*r]
         };
+        if let Some(sr) = scope_row {
+            targets.retain(|&tr| tr == sr);
+        }
+        had_formulas |= !targets.is_empty();
         for tr in targets {
             match ctx.eval(&expr, (tr, *c)) {
                 Ok(v) => {
@@ -1701,9 +1749,16 @@ pub fn recalc_table(text: &str, cfg: &CoreConfig, start: usize) -> Result<Recalc
         }
     }
 
-    // 2) #+TBLFM: assignments.
+    // 2) #+TBLFM: assignments. A `FormulaLine` scope reads only the
+    // one line it names (other lines are not even parsed, so a syntax
+    // error there cannot abort this calculation).
     let mut formula_text = String::new();
     for kw in table.formulas() {
+        if let RecalcScope::FormulaLine(line_start) = scope {
+            if sz(kw.range()).0 != line_start {
+                continue;
+            }
+        }
         let v = doc.slice(kw.value().content_range());
         if !formula_text.is_empty() {
             formula_text.push(';');
@@ -1718,6 +1773,9 @@ pub fn recalc_table(text: &str, cfg: &CoreConfig, start: usize) -> Result<Recalc
                 Err(e) => return Err(OpError::Invalid(e)),
             }
         }
+    }
+    if !matches!(scope, RecalcScope::Row(_)) {
+        had_formulas |= !assignments.is_empty();
     }
     for a in &assignments {
         let mut targets: Vec<(usize, usize)> = Vec::new();
@@ -1771,6 +1829,10 @@ pub fn recalc_table(text: &str, cfg: &CoreConfig, start: usize) -> Result<Recalc
                 }
             }
         }
+        if let Some(sr) = scope_row {
+            targets.retain(|&(tr, _)| tr == sr);
+        }
+        had_formulas |= !targets.is_empty();
         for (tr, tc) in targets {
             match ctx.eval(&a.rhs, (tr, tc)) {
                 Ok(v) => {
@@ -1845,12 +1907,18 @@ pub fn recalc_table(text: &str, cfg: &CoreConfig, start: usize) -> Result<Recalc
     Ok(RecalcOutcome {
         edited: Edited::from_texts(text, aligned.text),
         warnings,
+        had_formulas,
     })
 }
 
 pub struct RecalcOutcome {
     pub edited: Edited,
     pub warnings: Vec<String>,
+    /// Whether any formula was applicable in the requested scope
+    /// (in-cell, or a `#+TBLFM:` assignment targeting it). When
+    /// false, `edited` differs from the input only by the final
+    /// alignment pass and callers should not apply it.
+    pub had_formulas: bool,
 }
 
 #[cfg(test)]
@@ -1926,6 +1994,118 @@ mod tests {
         let src = "| A |\n|---|\n| 1 |\n#+TBLFM: $1='(+ 1 $1)\n";
         let r = recalc_table(src, &cfg(), 0);
         assert!(r.is_err(), "{:?}", r.map(|o| o.edited.text));
+    }
+
+    #[test]
+    fn recalc_row_scope_only_current_row() {
+        // All-rows indices: 0 header, 1 rule, 2 Apple, 3 Fig.
+        let src = "| Item | Qty | Price | Total |\n|------+------+-------+-------|\n| Apple | 3 | 1.50 | 99 |\n| Fig | 2 | 2.00 | 99 |\n#+TBLFM: $4=$2*$3\n";
+        let out = recalc_with_scope(src, &cfg(), 0, RecalcScope::Row(3)).unwrap();
+        assert!(out.had_formulas);
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert!(
+            out.edited
+                .text
+                .lines()
+                .any(|l| l.contains("Fig") && l.trim_end().ends_with("4 |")),
+            "{}",
+            out.edited.text
+        );
+        // The other row is left alone (stale value preserved).
+        assert!(
+            out.edited.text.contains("99"),
+            "{}",
+            out.edited.text
+        );
+        assert!(
+            out.edited
+                .text
+                .lines()
+                .any(|l| l.contains("Apple") && l.trim_end().ends_with("99 |")),
+            "{}",
+            out.edited.text
+        );
+    }
+
+    #[test]
+    fn recalc_row_scope_ignores_field_formula_in_other_row() {
+        let src = "| Item | Qty |\n|---+---|\n| a | 3 |\n| b | 4 |\n| Sum | =vsum(@I$2..@II$2) |\n";
+        // All-rows: 0 header, 1 rule, 2 a, 3 b, 4 Sum. Row 2 has no
+        // formula targeting it.
+        let out = recalc_with_scope(src, &cfg(), 0, RecalcScope::Row(2)).unwrap();
+        assert!(!out.had_formulas);
+        assert!(
+            out.edited.text.contains("=vsum(@I$2..@II$2)"),
+            "{}",
+            out.edited.text
+        );
+        let out = recalc_with_scope(src, &cfg(), 0, RecalcScope::Row(4)).unwrap();
+        assert!(out.had_formulas);
+        assert!(
+            out.edited
+                .text
+                .lines()
+                .any(|l| l.contains("Sum") && l.trim_end().ends_with("7 |")),
+            "{}",
+            out.edited.text
+        );
+    }
+
+    #[test]
+    fn recalc_formula_line_scope_only_that_line() {
+        // The Org manual's multiple-`#+TBLFM:` example.
+        let src = "| x | y |\n|---+---|\n| 1 | |\n| 2 | |\n#+TBLFM: $2=$1*1\n#+TBLFM: $2=$1*2\n";
+        let first = src.find("#+TBLFM: $2=$1*1").unwrap();
+        let out = recalc_with_scope(src, &cfg(), 0, RecalcScope::FormulaLine(first)).unwrap();
+        assert!(out.had_formulas);
+        assert!(
+            out.edited
+                .text
+                .lines()
+                .any(|l| l.starts_with("| 1") && l.trim_end().ends_with("1 |")),
+            "{}",
+            out.edited.text
+        );
+        assert!(
+            out.edited
+                .text
+                .lines()
+                .any(|l| l.starts_with("| 2") && l.trim_end().ends_with("2 |")),
+            "{}",
+            out.edited.text
+        );
+        let second = src.find("#+TBLFM: $2=$1*2").unwrap();
+        let out = recalc_with_scope(src, &cfg(), 0, RecalcScope::FormulaLine(second)).unwrap();
+        assert!(
+            out.edited
+                .text
+                .lines()
+                .any(|l| l.starts_with("| 2") && l.trim_end().ends_with("4 |")),
+            "{}",
+            out.edited.text
+        );
+    }
+
+    #[test]
+    fn recalc_formula_line_scope_ignores_syntax_error_elsewhere() {
+        let src = "| x | y |\n|---+---|\n| 1 | |\n#+TBLFM: $2=$1*1\n#+TBLFM: $2='(+ 1 $1)\n";
+        // Whole-table still aborts on the Elisp line...
+        assert!(recalc_table(src, &cfg(), 0).is_err());
+        // ...but applying only the first line does not even parse it.
+        let first = src.find("#+TBLFM: $2=$1*1").unwrap();
+        let out = recalc_with_scope(src, &cfg(), 0, RecalcScope::FormulaLine(first)).unwrap();
+        assert!(out.had_formulas);
+        assert!(out.edited.text.contains("| 1 | 1 |"), "{}", out.edited.text);
+    }
+
+    #[test]
+    fn recalc_no_formulas_flag() {
+        let src = "| A | B |\n|---|---|\n| 1 | 2 |\n";
+        let out = recalc_table(src, &cfg(), 0).unwrap();
+        assert!(!out.had_formulas);
+        let src = "| A | B |\n|---|---|\n| 1 | 2 |\n#+TBLFM: $2=$1+1\n";
+        let out = recalc_table(src, &cfg(), 0).unwrap();
+        assert!(out.had_formulas);
     }
 
     #[test]

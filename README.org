@@ -20,6 +20,13 @@ The crate has no I/O or GUI dependencies. Files on disk remain the source of tru
 - =date= :: Date arithmetic without timezone handling.
 - =config= :: =CoreConfig= with TODO sequences, =org-log-done=, warning days, tag inheritance, tag alignment, and agenda settings.
 
+* Documentation
+
+Topic references live in =docs/= =agenda.org= (views, dedup),
+=table.org= (formula DSL), =capture.org= (escapes, missing =%[…]= /
+=%:…= / =%(…)=), =link.org= (resolution matrix), =semantics.org=
+(model reduction, file settings, unimplemented areas).
+
 * Differences from Emacs defaults
 
 - =org-log-done= defaults to =None= (the Emacs default): marking an entry =DONE= writes no =CLOSED= timestamp. Set =org-log-done = "time"= or =org-log-done = "note"= in =init.org= to log completion times. Agenda deduplication is enabled by default.
