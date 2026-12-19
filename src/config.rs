@@ -158,7 +158,10 @@ impl Default for FutureRepeats {
 
 /// Core configuration: everything that changes how files are interpreted.
 fn default_todo() -> Vec<TodoSequenceCfg> {
-    vec![TodoSequenceCfg::sequence(&["TODO", "NEXT"], &["DONE", "CANCELED"])]
+    vec![TodoSequenceCfg::sequence(
+        &["TODO", "NEXT"],
+        &["DONE", "CANCELED"],
+    )]
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

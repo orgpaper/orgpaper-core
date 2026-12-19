@@ -17,8 +17,7 @@
 use std::collections::HashMap;
 
 use orgcst::{
-    AstNode, ColumnAlign, Document, NodeRef, Operation, Table, TableRowDest,
-    TableRowInput,
+    AstNode, ColumnAlign, Document, NodeRef, Operation, Table, TableRowDest, TableRowInput,
 };
 use unicode_width::UnicodeWidthStr;
 

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use orgcst::{
     AstNode, DelayKind as OrgDelayKind, Document, Headline, PriorityAtom,
-    RepeaterKind as OrgRepeaterKind, RepeaterUnit as OrgUnit, TagOrigin, Task,
-    TextRange, TextSize, Timestamp as OrgTimestamp, TimestampPoint, TimestampShape, TodoKind,
+    RepeaterKind as OrgRepeaterKind, RepeaterUnit as OrgUnit, TagOrigin, Task, TextRange, TextSize,
+    Timestamp as OrgTimestamp, TimestampPoint, TimestampShape, TodoKind,
 };
 use serde::{Deserialize, Serialize};
 

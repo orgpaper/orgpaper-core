@@ -676,7 +676,11 @@ pub fn toggle_checkbox(text: &str, cfg: &CoreConfig, offset: usize) -> Result<Ed
 /// anything else (`[ ]`, `[-]`) becomes `[X]` — the clicked item
 /// itself never enters the intermediate states. Parent boxes still
 /// propagate to `[-]` when partially done, and cookies refresh.
-pub fn toggle_checkbox_binary(text: &str, cfg: &CoreConfig, offset: usize) -> Result<Edited, OpError> {
+pub fn toggle_checkbox_binary(
+    text: &str,
+    cfg: &CoreConfig,
+    offset: usize,
+) -> Result<Edited, OpError> {
     let doc = parse(text, cfg);
     let item = smallest_item_at(&doc, offset)?;
     let target = if item.checkbox() == Some(CheckboxState::Checked) {
@@ -699,7 +703,11 @@ pub fn toggle_checkbox_binary(text: &str, cfg: &CoreConfig, offset: usize) -> Re
 
 /// Partial-state toggle for Shift+click: `[ ]`/`[X]` become `[-]`,
 /// `[-]` becomes `[ ]`.
-pub fn toggle_checkbox_partial(text: &str, cfg: &CoreConfig, offset: usize) -> Result<Edited, OpError> {
+pub fn toggle_checkbox_partial(
+    text: &str,
+    cfg: &CoreConfig,
+    offset: usize,
+) -> Result<Edited, OpError> {
     let doc = parse(text, cfg);
     let item = smallest_item_at(&doc, offset)?;
     let target = if item.checkbox() == Some(CheckboxState::Partial) {

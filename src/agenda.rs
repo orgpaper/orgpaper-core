@@ -37,13 +37,19 @@ pub struct AgendaItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgendaView {
     Today,
-    Upcoming { days: i64 },
+    Upcoming {
+        days: i64,
+    },
     Anytime,
     Someday,
     All,
-    Logbook { days: i64 },
+    Logbook {
+        days: i64,
+    },
     /// Seven days starting at `start` (agenda week view).
-    Week { start: Date },
+    Week {
+        start: Date,
+    },
 }
 
 fn is_effectively_commented(entries: &[Entry], i: usize) -> bool {
@@ -421,7 +427,11 @@ pub fn agenda(
                 if let Some(ts) = &e.scheduled {
                     let occ = kind_repeater_filter(ts, cfg, &occurrences_in(ts, start, end));
                     for date in occ {
-                        items.push(AgendaItem { entry: i, kind: AgendaKind::Scheduled, date });
+                        items.push(AgendaItem {
+                            entry: i,
+                            kind: AgendaKind::Scheduled,
+                            date,
+                        });
                     }
                     if !e.is_done {
                         if let Some(prev) = latest_on_or_before(ts, start.add_days(-1)) {
@@ -443,7 +453,11 @@ pub fn agenda(
                         &occurrences_in(ts, start, end.add_days(warning)),
                     );
                     for date in occ {
-                        items.push(AgendaItem { entry: i, kind: AgendaKind::Deadline, date });
+                        items.push(AgendaItem {
+                            entry: i,
+                            kind: AgendaKind::Deadline,
+                            date,
+                        });
                         // Warning days: shown (as "In N d.:") on each
                         // day from max(start, date-warning) to date-1.
                         let warn_from = date.add_days(-warning).max(start);
@@ -466,7 +480,11 @@ pub fn agenda(
                         continue;
                     }
                     for date in kind_repeater_filter(ts, cfg, &occurrences_in(ts, start, end)) {
-                        items.push(AgendaItem { entry: i, kind: AgendaKind::Timestamp, date });
+                        items.push(AgendaItem {
+                            entry: i,
+                            kind: AgendaKind::Timestamp,
+                            date,
+                        });
                     }
                 }
             }
@@ -657,7 +675,10 @@ mod tests {
         assert!(on("DeadlineFri", 16), "{items:?}");
         // Body timestamp event with repeater lands Wednesday.
         assert!(on("Event", 16), "{items:?}");
-        let ev = items.iter().find(|it| es[it.entry].title == "Event").unwrap();
+        let ev = items
+            .iter()
+            .find(|it| es[it.entry].title == "Event")
+            .unwrap();
         assert_eq!(ev.kind, AgendaKind::Timestamp);
         // Both: scheduled Thu, warning+deadline Sun (deadline wins Sun).
         assert!(on("Both", 17), "{items:?}");
