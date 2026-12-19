@@ -2,14 +2,12 @@
 #+language: en
 #+options: toc:nil num:nil
 
-* Capture
-
 Reference for =orgpaper-core/src/capture.rs= (expansion + insertion)
 and how the application feeds it context.
 
 Status snapshot: 2026-12-19.
 
-** Pipeline
+* Pipeline
 
 1. Templates live in the app config (=init.org=): one TOML
    table per template, with =key=, =name=, =file=, optional
@@ -31,14 +29,14 @@ Status snapshot: 2026-12-19.
    headline is configured. The file is then opened with the caret
    at the =%?= position (=Expanded.cursor=).
 
-** Context actually supplied by the app (=capture_ctx=)
+* Context actually supplied by the app (=capture_ctx=)
 
-| Field            | Value in the GUI today                                  |
-| ---------------- | ------------------------------------------------------- |
-| =now=            | current local date/time                                 |
-| =initial=        | current selection text (=%i=)                           |
-| =file=           | current buffer's file (=%f= / =%F=); none for *scratch* |
-| =user=           | =$USER= env var (=%n=)                                  |
+| Field   | Value in the GUI today                            |
+|---------+---------------------------------------------------|
+| =now=     | current local date/time                           |
+| =initial= | current selection text (=%i=)                       |
+| =file=    | current buffer's file (=%f= / =%F=); none for *scratch* |
+| =user=    | =$USER= env var (=%n=)                                |
 
 There are no annotation/link/clock/kill-ring/clipboard contexts in
 the core or the GUI, so =%a %A %l %L %c %x %k %K= are unsupported
@@ -48,29 +46,29 @@ link at point, clocked task, clipboard), the corresponding
 escapes can be reintroduced deliberately - with tests, not by
 silently expanding to empty text.
 
-** Escape reference
+* Escape reference
 
 Supported (Emacs meaning preserved unless noted):
 
-| Escape         | Meaning                                 | Status                                  |
-| -------------- | --------------------------------------- | --------------------------------------- |
-| =%%=           | literal percent sign                    | yes                                     |
-| =%?=           | caret position after insertion          | yes (first one wins)                    |
-| =%t=, =%T=     | active timestamp (date / date + time)   | yes                                     |
-| =%u=, =%U=     | inactive timestamp (date / date + time) | yes                                     |
-| =%<fmt>=       | formatted time                          | partial (see notes below)               |
-| =%i=           | initial content (the selection)         | yes                                     |
-| =%a %A %l %L %c %x %k %K= | annotation/link/clock/kill-ring/clipboard contexts | missing (error; no such contexts) |
-| =%n=           | user name                               | yes (from $USER)                        |
-| =%f=, =%F=     | buffer file name / full path            | yes                                     |
-| =%^{prompt}=   | ask for text, optional =\|default= part | partial (no completion table)           |
-| =%^g=, =%^G=   | ask for tags                            | partial (free text, no completion)      |
-| =%^t= variants | ask for a date (=%^T=, =%^u=, =%^U=)    | partial (free text, no picker)          |
-| =%^C=, =%^L=   | choose a kill / clipboard entry         | missing (error)                         |
-| =%^{PROP}p=    | ask for a property value                | missing (error)                         |
-| =%^{PROMPT}X=  | custom-label prompt with kind suffix    | partial (suffix not parsed)             |
-| =%\N=, =%\*N=  | repeat earlier prompt answers           | missing (error)                         |
-| =\%=           | literal percent sign (Emacs)            | missing                                 |
+| Escape                  | Meaning                                            | Status                             |                               |
+|-------------------------+----------------------------------------------------+------------------------------------+-------------------------------|
+| =%%=                      | literal percent sign                               | yes                                |                               |
+| =%?=                      | caret position after insertion                     | yes (first one wins)               |                               |
+| =%t=, =%T=                  | active timestamp (date / date + time)              | yes                                |                               |
+| =%u=, =%U=                  | inactive timestamp (date / date + time)            | yes                                |                               |
+| =%<fmt>=                  | formatted time                                     | partial (see notes below)          |                               |
+| =%i=                      | initial content (the selection)                    | yes                                |                               |
+| =%a %A %l %L %c %x %k %K= | annotation/link/clock/kill-ring/clipboard contexts | missing (error; no such contexts)  |                               |
+| =%n=                      | user name                                          | yes (from $USER)                   |                               |
+| =%f=, =%F=                  | buffer file name / full path                       | yes                                |                               |
+| =%^{prompt}=              | ask for text, optional =\                          | default= part                      | partial (no completion table) |
+| =%^g=, =%^G=                | ask for tags                                       | partial (free text, no completion) |                               |
+| =%^t= variants            | ask for a date (=%^T=, =%^u=, =%^U=)                     | partial (free text, no picker)     |                               |
+| =%^C=, =%^L=                | choose a kill / clipboard entry                    | missing (error)                    |                               |
+| =%^{PROP}p=               | ask for a property value                           | missing (error)                    |                               |
+| =%^{PROMPT}X=             | custom-label prompt with kind suffix               | partial (suffix not parsed)        |                               |
+| =%\N=, =%\*N=               | repeat earlier prompt answers                      | missing (error)                    |                               |
+| =\%=                      | literal percent sign (Emacs)                       | missing                            |                               |
 
 Deviations and quirks in the partial rows:
 
@@ -90,7 +88,7 @@ Any unsupported or unknown escape fails the whole capture with an
 error shown in the status line. Uncommented =%<...= or =%^{...= (no
 closing bracket) likewise error. There is no partial insertion.
 
-** Missing vs. impossible: the three documented gaps
+* Missing vs. impossible: the three documented gaps
 
 *** =%[file]= - inserts a file's contents (feasible, medium effort)
 
@@ -158,7 +156,7 @@ expansion order (file insertion first, then evaluation), which our
 single-pass expander does not have. That is another reason to do
 it only deliberately.
 
-** Examples
+* Examples
 
 Default shipped templates (init.org):
 

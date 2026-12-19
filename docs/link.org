@@ -2,8 +2,6 @@
 #+language: en
 #+options: toc:nil num:nil
 
-* Links
-
 Reference for =orgpaper-core/src/link.rs= and the app's activation
 path. Parsing/classification is orgcst's job (=ClassifiedLink=);
 this file covers what the core turns it into and why some Org link
@@ -11,7 +9,7 @@ kinds deliberately do nothing.
 
 Status snapshot: 2026-12-19.
 
-** Layers
+* Layers
 
 1. *orgcst* parses all four link shapes (plain =type:path=, angle
    =<type:path>=, bracket =[[path][desc]]=, radio targets
@@ -25,7 +23,7 @@ Status snapshot: 2026-12-19.
 4. *orgpaper app* acts: =open_link_at_caret= executes a
    =Resolution=; the editor decides image previews.
 
-** Resolution table (core)
+* Resolution table (core)
 
 | Link as written                                      | Resolution              | Behavior                                       |
 | ---------------------------------------------------- | ----------------------- | ---------------------------------------------- |
@@ -40,7 +38,7 @@ Status snapshot: 2026-12-19.
 | =help:...=, =shortdoc:...=                           | Unsupported             | "unsupported in v1"                            |
 | any other =type:path=                                | =External("type:path")= | OS opener gets the literal URI                 |
 
-** Search options (=path::search=, =path::*heading=)
+* Search options (=path::search=, =path::*heading=)
 
 After a =file:= link, everything after =::= is parsed by
 =parse_search= and, once the target file is open, executed by
@@ -55,7 +53,7 @@ After a =file:= link, everything after =::= is parsed by
 | =::#custom-id=    | custom-id search      | partial - falls back to heading search; never matches CUSTOM_ID |
 | anything else     | none                  | =Raw=; never resolves                                           |
 
-** Activation in the app (=open_link_at_caret=)
+* Activation in the app (=open_link_at_caret=)
 
 - Invoked by the =org-open-at-point= command (=M-x= / menu
   "Open Link") and the context menu when the caret is inside a
@@ -89,7 +87,7 @@ URLs still classify as Url and work; angle =<https://...>= keeps its
 brackets in the raw text fed to the classifier - treat angle-link
 following as best-effort, not a tested path).
 
-** Why the unsupported set looks like this
+* Why the unsupported set looks like this
 
 The refusals are one coherent policy, the same one behind table
 formulas and capture:
@@ -107,7 +105,7 @@ formulas and capture:
   is no help system to open, so they are refused instead of being
   passed to the OS as nonsense URIs.
 
-** Known gaps (ranked by likely annoyance)
+* Known gaps (ranked by likely annoyance)
 
 1. *CUSTOM_ID resolution missing.* =[[#my-id]]= and
    =file:x.org::#my-id= do not find the heading carrying
@@ -144,7 +142,7 @@ formulas and capture:
 6. *Fuzzy links are same-file only* (Emacs also searches other
    agenda files). The index could answer this like =id:= does.
 
-** Images (a link behavior of its own)
+* Images (a link behavior of its own)
 
 A link previews inline *only* when all of these hold
 (=image_preview_path= + editor):
@@ -161,7 +159,7 @@ cell links). An unloadable standalone image degrades to its raw
 link text; there is no placeholder. See =docs/editor.org= in the
 app repo for the visual side.
 
-** Examples
+* Examples
 
 #+begin_example
 [[file:notes.org::*Project Plan]]        -> opens notes.org at "Project Plan"

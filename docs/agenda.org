@@ -2,8 +2,6 @@
 #+language: en
 #+options: toc:nil num:nil
 
-* Agenda semantics
-
 This file is the reference for what the core agenda queries do and do
 not do. It describes =orgpaper-core/src/agenda.rs= (the query engine)
 plus the thin mapping the service layer adds on top of it
@@ -15,15 +13,15 @@ Status snapshot: 2026-12-19. The unit tests in =agenda.rs= are the
 executable oracle; if this file and the tests disagree, trust the
 tests and fix this file.
 
-** Where the views come from
+* Where the views come from
 
 The views are the =AgendaView= enum (agenda.rs:38):
 
-| View             | Core semantics                            | Used by UI today     |
-| ---------------- | ----------------------------------------- | -------------------- |
-| =Today=          | overdue + due today + deadline warnings   | modeline counts only |
+| View           | Core semantics                          | Used by UI today     |
+|----------------+-----------------------------------------+----------------------|
+| =Today=          | overdue + due today + deadline warnings | modeline counts only |
 | =Week { start }= | 7 days from =start=, day-grouped          | "Agenda" panel tab   |
-| =All=            | every live TODO entry, no date            | "TODOs" panel tab    |
+| =All=            | every live TODO entry, no date          | "TODOs" panel tab    |
 
 These three are the whole view set: =Today= stopped being a panel
 and feeds only the modeline text "Agenda N today · M overdue"
@@ -32,7 +30,7 @@ and feeds only the modeline text "Agenda N today · M overdue"
 - they were removed from the core (no UI ever wired them); see
 "Not implemented" below.
 
-** Common rules for all views
+* Common rules for all views
 
 - *Commented entries never appear*, including children of a
   =COMMENT= heading (=is_effectively_commented= walks ancestors).
@@ -50,7 +48,7 @@ and feeds only the modeline text "Agenda N today · M overdue"
 - *Deadline prewarnings*: =deadline_warning_days= (default 14)
   controls how early an upcoming deadline becomes visible.
 
-** Per-view behavior
+* Per-view behavior
 
 *** Today
 
@@ -103,7 +101,7 @@ Flat TODO list (kind =Todo=, date = today; DONE entries and entries
 without a TODO keyword are excluded): every live TODO entry,
 dated or not.
 
-** The dedup deviation (what was that about?)
+* The dedup deviation (what was that about?)
 
 Emacs shows a scheduled *and* a deadline line for the same entry in
 the agenda; two lines for one task is considered noise here.
@@ -125,7 +123,7 @@ Scope per view: =Today= applies both passes when the config is on;
 Set =agenda_dedup = false= in =init.org= to get Emacs-style
 separate Scheduled/Deadline lines.
 
-** What the service layer adds (AgendaHit)
+* What the service layer adds (AgendaHit)
 
 The core returns =(entry index, kind, date)= triples. The service
 (=service.rs= =agenda()=) enriches them for display:
@@ -145,21 +143,21 @@ The core returns =(entry index, kind, date)= triples. The service
   returned. This filter applies *after* the core query, so counts
   and lists stay consistent.
 
-** Not implemented (vs. Emacs agenda)
+* Not implemented (vs. Emacs agenda)
 
-| Feature                                      | Status      | Notes                                         |
-| -------------------------------------------- | ----------- | --------------------------------------------- |
-| Custom agenda commands / block agenda        | missing     | fixed views only                              |
-| Upcoming/Anytime/Someday/Logbook views       | missing     | removed from core (no UI ever wired them)     |
-| Search views (tag/regexp/property search)    | missing     | tag chip filter in UI is a post-filter only   |
+| Feature                                    | Status      | Notes                                         |
+|--------------------------------------------+-------------+-----------------------------------------------|
+| Custom agenda commands / block agenda      | missing     | fixed views only                              |
+| Upcoming/Anytime/Someday/Logbook views     | missing     | removed from core (no UI ever wired them)     |
+| Search views (tag/regexp/property search)  | missing     | tag chip filter in UI is a post-filter only   |
 | Clock report grid (=org-agenda-clockreport=) | non-goal v1 | see app-repo DEFERRED.org                     |
-| Habits graph                                 | non-goal v1 | habit interval (.+1d/3d) round-trips lossless |
-| Effort sorting/report                        | missing     | Effort is extracted and indexed, unused       |
-| Diary entries / holidays                     | missing     | diary timestamps dropped in the model         |
-| Timeline view                                | missing     |                                               |
+| Habits graph                               | non-goal v1 | habit interval (.+1d/3d) round-trips lossless |
+| Effort sorting/report                      | missing     | Effort is extracted and indexed, unused       |
+| Diary entries / holidays                   | missing     | diary timestamps dropped in the model         |
+| Timeline view                              | missing     |                                               |
 | Multi-day event markers (=Day 1/7=)          | missing     | first occurrence only                         |
 | =Sched. Nx:= repeater counts                 | missing     | regular labels always                         |
-| Per-group sorting/grouping options           | missing     | single sort rule (above)                      |
+| Per-group sorting/grouping options         | missing     | single sort rule (above)                      |
 
 Desired example once implemented (custom command would look like the
 Emacs one - shown here only as the target shape):

@@ -2,14 +2,12 @@
 #+language: en
 #+options: toc:nil num:nil
 
-* Tables: how recalculation works
-
 Reference for =orgpaper-core/src/table.rs=: the grid model, alignment,
 structural operations, and the safe =#+TBLFM:= formula DSL.
 
 Status snapshot: 2026-12-19. Tests in =table.rs= are the oracle.
 
-** Alignment and the grid
+* Alignment and the grid
 
 - =align_table= rewrites a table in canonical Emacs form: separator
   rows recomputed from column widths, numeric-rich columns
@@ -30,7 +28,7 @@ Status snapshot: 2026-12-19. Tests in =table.rs= are the oracle.
   orgcst parser deliberately does not recognize them (diverge
   =D-table-el= in orgcst).
 
-** Recalculation pipeline (=recalc_table=)
+* Recalculation pipeline (=recalc_table=)
 
 Recalculation is a pure text -> text operation over one table:
 
@@ -118,17 +116,17 @@ cells containing =#ERROR= copied from elsewhere) keeps showing
 the stored text until recalculated; an automatic
 recalc-on-save policy remains a separate decision.
 
-** Formula grammar
+* Formula grammar
 
 LHS (what gets written):
 
-| Form                     | Meaning                                          |
-| ------------------------ | ------------------------------------------------ |
-| =$4=expr=                | column formula: every data row below first rule  |
-| =$Name=expr=             | same, column named via a =!= marker row          |
+| Form                 | Meaning                                          |
+|----------------------+--------------------------------------------------|
+| =$4=expr=              | column formula: every data row below first rule  |
+| =$Name=expr=           | same, column named via a =!= marker row            |
 | =@3$2=expr=, =@I$2=expr= | single field (absolute / roman-after-hline row)  |
-| =@1$1..@3$1=expr=        | field range, same column, absolute or roman ends |
-| =@<2..4>$1=expr=         | field range with @<a..b> row spec                |
+| =@1$1..@3$1=expr=      | field range, same column, absolute or roman ends |
+| =@<2..4>$1=expr=       | field range with @<a..b> row spec                |
 
 Relative LHS endpoints (=@+1$1..@+3$1=, =@<$1=) are *rejected*
 with "relative endpoints need a current row" - LHS ranges expand
@@ -192,7 +190,7 @@ Marker rows (first cell is exactly one of =! _ ^ $ # * /=):
 recalc time, last wins per name) defines bare identifiers; values
 parse as numbers when possible, strings otherwise.
 
-** Result formatting
+* Result formatting
 
 Numbers print the way Org prints them: integers without a decimal
 point, otherwise up to 10 decimal places with trailing zeros
@@ -201,24 +199,24 @@ scalar prints its *first* element. There is no rounding control
 (=;%.2f= flags are ignored, see above), so money-style fixed
 decimals cannot be forced through =#+TBLFM:= today.
 
-** Explicitly not supported
+* Explicitly not supported
 
-| Feature                                           | Status   | Why / what happens                                     |
-| ------------------------------------------------- | -------- | ------------------------------------------------------ |
-| Elisp formulas ='(...)=                           | rejected | syntax stage: whole recalc aborts, nothing written     |
-| Calc formulas =:=...= in RHS                      | rejected | same                                                   |
-| Calc function library                             | missing  | unknown function gives a #ERROR cell                   |
-| =calc= column formulas with =:base= etc.          | missing  | no Calc engine, by the same policy as Elisp links      |
-| table.el grids                                    | non-goal | orgcst diverge D-table-el                              |
-| row arithmetic in references (=@I+1$1=)           | missing  | row tokens are plain numbers/roman/relative only       |
-| Named *table* references (=#+NAME:= + =remote()=) | missing  | no cross-table formulas at all                         |
-| Formatting flags (=;%.2f=, =;t=, =;N=)            | ignored  | parsed off and dropped                                 |
-| Auto-recalc on open/edit/save                     | missing  | manual only; entry points under "Triggering" above       |
-| =C-c C-c= inside a table                          | not impl | Emacs realigns / maybe-recalculates the line; here a no-op |
-| =C-u C-c *=, =org-table-iterate=                  | not impl | no prefix-argument machinery; iterate-until-stable missing |
-| Cell-only recalculation                           | not impl | the row is the recalculation unit (as in Emacs)            |
+| Feature                                     | Status   | Why / what happens                                         |
+|---------------------------------------------+----------+------------------------------------------------------------|
+| Elisp formulas ='(...)=                       | rejected | syntax stage: whole recalc aborts, nothing written         |
+| Calc formulas =:=...= in RHS                  | rejected | same                                                       |
+| Calc function library                       | missing  | unknown function gives a #ERROR cell                       |
+| =calc= column formulas with =:base= etc.        | missing  | no Calc engine, by the same policy as Elisp links          |
+| table.el grids                              | non-goal | orgcst diverge D-table-el                                  |
+| row arithmetic in references (=@I+1$1=)       | missing  | row tokens are plain numbers/roman/relative only           |
+| Named *table* references (=#+NAME:= + =remote()=) | missing  | no cross-table formulas at all                             |
+| Formatting flags (=;%.2f=, =;t=, =;N=)            | ignored  | parsed off and dropped                                     |
+| Auto-recalc on open/edit/save               | missing  | manual only; entry points under "Triggering" above         |
+| =C-c C-c= inside a table                      | not impl | Emacs realigns / maybe-recalculates the line; here a no-op |
+| =C-u C-c *=, =org-table-iterate=                | not impl | no prefix-argument machinery; iterate-until-stable missing |
+| Cell-only recalculation                     | not impl | the row is the recalculation unit (as in Emacs)            |
 
-** Examples
+* Examples
 
 #+begin_example
 | Item  | Qty | Price | Total |

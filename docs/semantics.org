@@ -2,8 +2,6 @@
 #+language: en
 #+options: toc:nil num:nil
 
-* What the core model sees (and what it ignores)
-
 Reference for =model.rs=, =ops.rs=, =config.rs= - the domain layer
 between the orgcst tree and everything else. The parser knows all of
 Org syntax; the core deliberately reduces a document to *headings
@@ -13,22 +11,22 @@ Y?" questions have one answer.
 
 Status snapshot: 2026-12-19.
 
-** The Entry model (=model.rs=)
+* The Entry model (=model.rs=)
 
 =extract_entries= walks =doc.tasks()= (headings *and* inline
 tasks) and reduces each to owned plain data:
 
-| Field                                    | Source                              | Notes                                                                                   |
-| ---------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------- |
-| =level, start, heading_end, subtree_end= | task ranges                         | byte offsets; basis of =EntryRef= identity                                              |
-| =todo, is_done=                          | TODO keyword + effective vocabulary | done-ness from the document's own =#+TODO:= sequences when present                      |
-| =commented=                              | =COMMENT= keyword                   | descendants of COMMENT headings are filtered at agenda level, not here                  |
-| =priority=                               | =[#A]=/[#0]-[#64] cookie            | =None= reads as =priority_default= (=B=) via =effective_priority=                       |
+| Field                                  | Source                              | Notes                                                                                   |
+|----------------------------------------+-------------------------------------+-----------------------------------------------------------------------------------------|
+| =level, start, heading_end, subtree_end= | task ranges                         | byte offsets; basis of =EntryRef= identity                                                |
+| =todo, is_done=                          | TODO keyword + effective vocabulary | done-ness from the document's own =#+TODO:= sequences when present                        |
+| =commented=                              | =COMMENT= keyword                     | descendants of COMMENT headings are filtered at agenda level, not here                  |
+| =priority=                               | =[#A]=/[#0]-[#64] cookie            | =None= reads as =priority_default= (=B=) via =effective_priority=                               |
 | =title=                                  | heading title text (trimmed)        | raw inline markup text, not rendered                                                    |
 | =tags_own / tags_all=                    | written tags; own+ancestor+file     | inheritance policy applied here (config flags), orgcst only reports origins             |
-| =scheduled/deadline/closed=              | planning line                       | =TimestampData= (see below)                                                             |
+| =scheduled/deadline/closed=              | planning line                       | =TimestampData= (see below)                                                               |
 | =body_timestamps=                        | timestamps in own section only      | excludes planning and child subtrees; no table/src interior distinction beyond orgcst's |
-| =properties=                             | property drawer, *local only*       | plus extracted shortcuts =id=, =effort= (case-insensitive keys)                         |
+| =properties=                             | property drawer, *local only*         | plus extracted shortcuts =id=, =effort= (case-insensitive keys)                             |
 
 Everything that is not a heading task - paragraphs, lists,
 footnotes, quote/verse/special blocks, tables as structures,
@@ -45,7 +43,7 @@ set on a parent heading does not appear on children, and
 inspector/agenda (DEFERRED.org in the app repo tracks the UI half
 of this).
 
-** Timestamps (=TimestampData=)
+* Timestamps (=TimestampData=)
 
 Reduced from orgcst timestamps: start date/time, range end
 (each =<d1>--<d2>= pair and =HH:MM-HH:MM= shorthand), active flag,
@@ -64,19 +62,19 @@ DEFERRED.org. Supporting them needs occurrence *evaluation* of the
 sexp (or a safe subset), which is the same architectural wall as
 capture =%(sexp)=: see =docs/capture.org=.
 
-** Editing operations (=ops.rs=)
+* Editing operations (=ops.rs=)
 
 Each operation is =text -> Edited { text, edits }= (line-granular
 diffs are computed for the editor, but the text is authoritative):
 
-| Operation                                      | Org semantics implemented                                                    |
-| ---------------------------------------------- | ---------------------------------------------------------------------------- |
-| =set_todo / cycle_todo=                        | incl. repeater flip on done (detail below)                                   |
-| =set_priority=                                 | letter/number cookies; agenda ordering rank                                  |
+| Operation                                    | Org semantics implemented                                                  |
+|----------------------------------------------+----------------------------------------------------------------------------|
+| =set_todo / cycle_todo=                        | incl. repeater flip on done (detail below)                                 |
+| =set_priority=                                 | letter/number cookies; agenda ordering rank                                |
 | =set_tags=                                     | own-tag rewrite with =org-tags-column= alignment option                      |
-| =set_planning=                                 | canonical DEADLINE/SCHEDULED/CLOSED order on write                           |
-| =set_property=                                 | local drawer only                                                            |
-| =toggle_checkbox* / update_statistics_cookies= | binary and partial modes; parents and cookies updated on toggle              |
+| =set_planning=                                 | canonical DEADLINE/SCHEDULED/CLOSED order on write                         |
+| =set_property=                                 | local drawer only                                                          |
+| =toggle_checkbox* / update_statistics_cookies= | binary and partial modes; parents and cookies updated on toggle            |
 | =clock_in / clock_out=                         | CLOCK lines; state changes clock out a running clock (=clock_out_when_done=) |
 | =archive_subtree=                              | uses =#+ARCHIVE:= location (orgcst fact) or default                          |
 
@@ -102,7 +100,7 @@ Semantics *not* implemented in ops:
 - Effort estimates, clock *resolution* (clocked-in time display),
   refiling rules beyond the app's own commands.
 
-** File settings: who interprets =#+KEY:=
+* File settings: who interprets =#+KEY:=
 
 orgcst types the *notation* of a few declarations (TODO sequences
 with fast keys and @/! markers, PRIORITIES range, TAGS groups,
@@ -112,28 +110,28 @@ shape* for TODO vocabulary and link types (parse-time config).
 Whether a setting *does* anything is the caller's business.
 Current state across core+app:
 
-| Keyword                                              | Parsed by orgcst            | Interpreted here                                                                             |
-| ---------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------- |
-| =#+TODO:/SEQ_TODO:/TYP_TODO:=                        | yes, carving                | yes, per-file sequences override config                                                      |
-| =#+PRIORITIES:=                                      | yes, typed                  | partial - agenda sort uses letters; inspector cycling is hardcoded A -> B -> C -> none (app) |
-| =#+TAGS:=                                            | yes, typed (incl. {groups}) | partial - inheritance yes; exclusive groups parsed but not enforced/used as groups           |
-| =#+FILETAGS:=                                        | yes                         | yes, merged into tags_all                                                                    |
-| =#+PROPERTY:=                                        | yes, typed                  | partial - read by orgcst inheritance walk; core model doesn't use inherited values (above)   |
-| =#+MACRO:=                                           | yes, MacroDef facts         | no - never expanded anywhere                                                                 |
-| =#+LINK:=                                            | yes, abbrev facts           | no - never expanded at follow time (docs/link.org)                                           |
-| =#+TITLE:=                                           | generic keyword             | yes, service reads it for file candidates                                                    |
-| =#+CATEGORY:=                                        | generic keyword             | yes agenda category fallback chain (service)                                                 |
-| =#+ARCHIVE:=                                         | generic keyword             | yes archive operations (service)                                                             |
-| =#+SETUPFILE:=                                       | generic keyword             | no - not loaded; declarations inside setup files never apply (DEFERRED.org #1 in app repo)   |
-| =#+OPTIONS:=                                         | generic keyword             | no - H:/num:/toc:/p:/d: all inert                                                            |
-| =#+STARTUP:=                                         | generic keyword             | no - fold-on-open policy is the app's own                                                    |
-| =#+TOC:=                                             | generic keyword             | no - no generated TOC                                                                        |
-| =#+INCLUDE:=                                         | generic keyword             | no - no inclusion (and no export to be export-only for)                                      |
-| =#+BIND:=, =#+HTML_*:=, =#+LATEX:=, =#+AUTHOR:=, ... | generic keyword             | no - inert (muted lines in the editor)                                                       |
-| =#+CONSTANTS:=                                       | generic keyword             | yes, table formulas only only (docs/table.org)                                               |
-| affiliated (=CAPTION/NAME/ATTR_*/HEADER/RESULTS=)    | yes, tree node + views      | no - consumed nowhere in core/app                                                            |
+| Keyword                                         | Parsed by orgcst            | Interpreted here                                                                             |
+|-------------------------------------------------+-----------------------------+----------------------------------------------------------------------------------------------|
+| =#+TODO:/SEQ_TODO:/TYP_TODO:=                     | yes, carving                | yes, per-file sequences override config                                                      |
+| =#+PRIORITIES:=                                   | yes, typed                  | partial - agenda sort uses letters; inspector cycling is hardcoded A -> B -> C -> none (app) |
+| =#+TAGS:=                                         | yes, typed (incl. {groups}) | partial - inheritance yes; exclusive groups parsed but not enforced/used as groups           |
+| =#+FILETAGS:=                                     | yes                         | yes, merged into tags_all                                                                     |
+| =#+PROPERTY:=                                     | yes, typed                  | partial - read by orgcst inheritance walk; core model doesn't use inherited values (above)   |
+| =#+MACRO:=                                        | yes, MacroDef facts         | no - never expanded anywhere                                                                 |
+| =#+LINK:=                                         | yes, abbrev facts           | no - never expanded at follow time (docs/link.org)                                           |
+| =#+TITLE:=                                        | generic keyword             | yes, service reads it for file candidates                                                    |
+| =#+CATEGORY:=                                     | generic keyword             | yes agenda category fallback chain (service)                                                 |
+| =#+ARCHIVE:=                                      | generic keyword             | yes archive operations (service)                                                             |
+| =#+SETUPFILE:=                                    | generic keyword             | no - not loaded; declarations inside setup files never apply (DEFERRED.org #1 in app repo)   |
+| =#+OPTIONS:=                                      | generic keyword             | no - H:/num:/toc:/p:/d: all inert                                                            |
+| =#+STARTUP:=                                      | generic keyword             | no - fold-on-open policy is the app's own                                                    |
+| =#+TOC:=                                          | generic keyword             | no - no generated TOC                                                                        |
+| =#+INCLUDE:=                                      | generic keyword             | no - no inclusion (and no export to be export-only for)                                      |
+| =#+BIND:=, =#+HTML_*:=, =#+LATEX:=, =#+AUTHOR:=, ...    | generic keyword             | no - inert (muted lines in the editor)                                                       |
+| =#+CONSTANTS:=                                    | generic keyword             | yes, table formulas only only (docs/table.org)                                               |
+| affiliated (=CAPTION/NAME/ATTR_*/HEADER/RESULTS=) | yes, tree node + views      | no - consumed nowhere in core/app                                                            |
 
-** Spell checking (=spell.rs=)
+* Spell checking (=spell.rs=)
 
 Tokenizes by Unicode script (Latin -> en, Cyrillic -> uk by default,
 apostrophes inside same-script runs don't split). Exclusion ranges
@@ -146,7 +144,7 @@ generic drawers are excluded, but property drawers are a separate
 node kind and are not in the exclusion list, so their
 =:KEY: value= lines are spellchecked as body text.
 
-** The orgcst boundary (what we consciously do not reimplement)
+* The orgcst boundary (what we consciously do not reimplement)
 
 - *Export* (HTML/LaTeX/...) - absent entirely, non-goal v1. This
   makes export blocks, =@@backend:...@@= snippets, =#+HTML_BEGIN:=,
