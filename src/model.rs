@@ -356,6 +356,14 @@ impl Priority {
         }
     }
 
+    /// Bare label for UI chips: `A` or `7` (no `[#…]` cookie syntax).
+    pub fn label(self) -> String {
+        match self {
+            Priority::Letter(c) => c.to_string(),
+            Priority::Number(n) => n.to_string(),
+        }
+    }
+
     pub fn cookie(self) -> String {
         match self {
             Priority::Letter(c) => format!("[#{}]", c),
@@ -429,7 +437,6 @@ impl Entry {
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v.as_str())
     }
-
 }
 
 /// Extract every task (outline or inline task) from `doc` as owned entries.

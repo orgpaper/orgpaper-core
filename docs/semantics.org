@@ -113,12 +113,12 @@ Current state across core+app:
 | Keyword                                         | Parsed by orgcst            | Interpreted here                                                                             |
 |-------------------------------------------------+-----------------------------+----------------------------------------------------------------------------------------------|
 | =#+TODO:/SEQ_TODO:/TYP_TODO:=                     | yes, carving                | yes, per-file sequences override config                                                      |
-| =#+PRIORITIES:=                                   | yes, typed                  | partial - agenda sort uses letters; inspector cycling is hardcoded A -> B -> C -> none (app) |
+| =#+PRIORITIES:=                                   | yes, typed                  | partial - cycling (keyboard/chip/inspector) and write validation honor the declared range via core =cycle_priority=; agenda effective default still comes from config, not the document default |
 | =#+TAGS:=                                         | yes, typed (incl. {groups}) | partial - inheritance yes; exclusive groups parsed but not enforced/used as groups           |
 | =#+FILETAGS:=                                     | yes                         | yes, merged into tags_all                                                                     |
 | =#+PROPERTY:=                                     | yes, typed                  | partial - read by orgcst inheritance walk; core model doesn't use inherited values (above)   |
-| =#+MACRO:=                                        | yes, MacroDef facts         | no - never expanded anywhere                                                                 |
-| =#+LINK:=                                         | yes, abbrev facts           | no - never expanded at follow time (docs/link.org)                                           |
+| =#+MACRO:=                                        | yes, MacroDef facts         | display only - the editor expands defined macros on screen (chip + body); no core expander |
+| =#+LINK:=                                         | yes, abbrev facts           | yes - expanded at follow time from the live buffer's facts (docs/link.org); %() forms refused |
 | =#+TITLE:=                                        | generic keyword             | yes, service reads it for file candidates                                                    |
 | =#+CATEGORY:=                                     | generic keyword             | yes agenda category fallback chain (service)                                                 |
 | =#+ARCHIVE:=                                      | generic keyword             | yes archive operations (service)                                                             |
@@ -129,7 +129,7 @@ Current state across core+app:
 | =#+INCLUDE:=                                      | generic keyword             | no - no inclusion (and no export to be export-only for)                                      |
 | =#+BIND:=, =#+HTML_*:=, =#+LATEX:=, =#+AUTHOR:=, ...    | generic keyword             | no - inert (muted lines in the editor)                                                       |
 | =#+CONSTANTS:=                                    | generic keyword             | yes, table formulas only only (docs/table.org)                                               |
-| affiliated (=CAPTION/NAME/ATTR_*/HEADER/RESULTS=) | yes, tree node + views      | no - consumed nowhere in core/app                                                            |
+| affiliated (=CAPTION/NAME/ATTR_*/HEADER/RESULTS=) | yes, tree node + views      | partial - CAPTION consumed as the image caption in the editor; RESULTS lines chip-styled; NAME/ATTR_* inert |
 
 * Spell checking (=spell.rs=)
 
@@ -148,11 +148,14 @@ node kind and are not in the exclusion list, so their
 
 - *Export* (HTML/LaTeX/...) - absent entirely, non-goal v1. This
   makes export blocks, =@@backend:...@@= snippets, =#+HTML_BEGIN:=,
-  OPTIONS =p:t=, smart punctuation, and caption/attr_* machinery
-  inert. They parse; nothing consumes them.
+  OPTIONS =p:t= and smart punctuation display-only: export blocks
+  and snippets render as raw highlighted/muted text with a backend
+  chip; nothing is exported. Caption machinery is consumed only
+  for the editor's image caption.
 - *Babel execution* - src blocks, inline src/calls, =#+call:=,
-  =#+header:=, dynamic blocks (=#+begin:=) are parsed and editable
-  as text; nothing evaluates them, refreshes results drawers, or
+  =#+header:=, dynamic blocks (=#+begin:=) are parsed, editable
+  and displayed (language/callee chips, highlighted bodies);
+  nothing evaluates them, refreshes results drawers, or
   regenerates clocktables.
 - *Elisp/Calc execution* - refused uniformly (links, formulas,
   capture). This is a security posture, not missing plumbing.

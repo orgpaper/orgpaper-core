@@ -482,6 +482,66 @@ pub fn cycle_todo(
     set_todo(text, file, cfg, start, next.as_deref(), now)
 }
 
+/// The document's declared priority values in cycle order plus the
+/// effective default: `#+PRIORITIES:` when well-formed, else Org's
+/// default range A..C with default B.
+pub fn priority_range_values(text: &str, cfg: &CoreConfig) -> (Vec<Priority>, Priority) {
+    let doc = parse(text, cfg);
+    match doc.priority_range() {
+        Some(r) if r.problem().is_none() => {
+            let lo = r.highest.rank();
+            let hi = r.lowest.rank();
+            let values: Vec<Priority> = if hi >= lo {
+                (lo..=hi)
+                    .map(|rank| match r.highest {
+                        orgcst::PriorityAtom::Number(_) => Priority::Number(rank),
+                        orgcst::PriorityAtom::Letter(_) => Priority::Letter(rank as u8 as char),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (values, Priority::from_atom(r.default))
+        }
+        _ => (
+            vec![
+                Priority::Letter('A'),
+                Priority::Letter('B'),
+                Priority::Letter('C'),
+            ],
+            Priority::Letter('B'),
+        ),
+    }
+}
+
+/// Cycle priority through the document's declared range
+/// (`#+PRIORITIES:`, else A..C), with a trailing None slot and
+/// wrap-around. A current cookie outside the range (or no cookie)
+/// sits in the None slot. `down` moves to the next slot.
+pub fn cycle_priority(
+    text: &str,
+    file: &Path,
+    cfg: &CoreConfig,
+    start: usize,
+    down: bool,
+) -> Result<Edited, OpError> {
+    let doc = parse(text, cfg);
+    let entry = entry_at(&doc, file, cfg, start)?;
+    let (values, _) = priority_range_values(text, cfg);
+    let mut slots: Vec<Option<Priority>> = values.into_iter().map(Some).collect();
+    slots.push(None);
+    let cur_idx = entry
+        .priority
+        .and_then(|p| slots.iter().position(|s| *s == Some(p)))
+        .unwrap_or(slots.len() - 1);
+    let next_idx = if down {
+        (cur_idx + 1) % slots.len()
+    } else {
+        (cur_idx + slots.len() - 1) % slots.len()
+    };
+    set_priority(text, cfg, start, slots[next_idx])
+}
+
 /// Set or clear the priority cookie.
 pub fn set_priority(
     text: &str,
@@ -1304,6 +1364,40 @@ mod tests {
         assert!(line.ends_with(":work:home:"), "{line:?}");
         let p = set_priority(src, &cfg, 0, Some(Priority::Letter('A'))).unwrap();
         assert!(p.text.starts_with("* TODO [#A]"), "{}", p.text);
+    }
+
+    #[test]
+    fn cycle_priority_honors_declared_range() {
+        let cfg = CoreConfig::default();
+        let file = Path::new("a.org");
+        // Numeric range 1..9 with default 5.
+        let src = "#+PRIORITIES: 1 9 5\n* Task\n";
+        let (values, default) = priority_range_values(src, &cfg);
+        assert_eq!(values.len(), 9);
+        assert_eq!(default, Priority::Number(5));
+        assert_eq!(values[0].label(), "1");
+        // No cookie -> sits in the None slot; down wraps to highest.
+        let out = cycle_priority(src, file, &cfg, src.find("* Task").unwrap(), true).unwrap();
+        assert!(out.text.contains("* [#1] Task"), "{}", out.text);
+        // 1 -> 2, and backwards 1 -> none.
+        let src2 = "#+PRIORITIES: 1 9 5\n* [#1] Task\n";
+        let at = src2.find("* [#1]").unwrap();
+        let out = cycle_priority(&src2, file, &cfg, at, true).unwrap();
+        assert!(out.text.contains("* [#2] Task"), "{}", out.text);
+        let out = cycle_priority(&src2, file, &cfg, at, false).unwrap();
+        assert!(out.text.contains("* Task"), "{}", out.text);
+        assert!(!out.text.contains("[#"), "{}", out.text);
+        // Letter range A..E default C; plain file falls back to A..C.
+        let src3 = "#+PRIORITIES: A E C\n* [#E] Task\n";
+        let out = cycle_priority(src3, file, &cfg, src3.find("* [#E]").unwrap(), true).unwrap();
+        assert!(out.text.contains("* Task"), "{}", out.text);
+        let src4 = "* Task\n";
+        let out = cycle_priority(src4, file, &cfg, 0, true).unwrap();
+        assert!(out.text.contains("* [#A] Task"), "{}", out.text);
+        // Cookie outside the declared range behaves like no cookie.
+        let src5 = "#+PRIORITIES: A C B\n* [#Z] Task\n";
+        let out = cycle_priority(src5, file, &cfg, src5.find("* [#Z]").unwrap(), true).unwrap();
+        assert!(out.text.contains("* [#A] Task"), "{}", out.text);
     }
 
     #[test]
