@@ -30,8 +30,8 @@ Status snapshot: 2026-12-19.
 | =file:path=, =./rel/path= (bare filename)            | =File=                  | absolute vs. source dir, normalized lexically  |
 | =https://...=, =mailto:...=, =ftp:=, =news:= (=Url=) | =External=              | handed to the OS opener                        |
 | =id:UUID=                                            | =Id=                    | index lookup (below)                           |
-| =#custom-id=                                         | =CustomId=              | *not resolved* (app shows status text)         |
-| =(coderef)=                                          | =Coderef=               | *not resolved standalone* (see ::search below) |
+| =#custom-id=                                         | =CustomId=              | same-file heading search via =by_custom_id=    |
+| =(coderef)=                                          | =Coderef=               | literal "(label)" search in the current buffer |
 | =[[Some Heading]]=, =[[*Heading]]= (fuzzy)           | =Fuzzy=                 | same-file heading search only                  |
 | =<<<radio target>>> occurrence prose                 | =Radio= -> Unsupported  | "radio links are not followed in v1"           |
 | =elisp:...=, =shell:...=                             | Unsupported             | *never executed*, by policy                    |
@@ -48,19 +48,20 @@ After a =file:= link, everything after =::= is parsed by
 | ----------------- | --------------------- | --------------------------------------------------------------- |
 | =::*Heading text= | heading search        | yes - exact title match, case-insensitive                       |
 | =::123=           | line number (1-based) | yes                                                             |
-| =::/regexp/=      | regexp search         | partial - literal substring search, not a regex                 |
+| =::/regexp/=      | regexp search         | partial - literal substring search; a status warning fires when the pattern contains regexp metacharacters (core has no regex engine by design) |
 | =::(label)=       | coderef target        | yes - literal "(label)" text search                             |
-| =::#custom-id=    | custom-id search      | partial - falls back to heading search; never matches CUSTOM_ID |
+| =::#custom-id=    | custom-id search      | yes - the heading whose own CUSTOM_ID property matches          |
 | anything else     | none                  | =Raw=; never resolves                                           |
 
 * Activation in the app (=open_link_at_caret=)
 
 - Invoked by the =org-open-at-point= command (=M-x= / menu
-  "Open Link") and the context menu when the caret is inside a
-  link. *Mouse clicks do not open links* - clicking places the
-  caret (Typora-style reveal shows the raw path); there is no
-  click-to-follow hit test for links. (TODO/priority/checkbox
-  chips *are* clickable - see the editor doc in the app repo.)
+  "Open Link"), the context menu when the caret is inside a
+  link, and *Ctrl+click* on a link (plain click still places the
+  caret - Typora-style reveal shows the raw path; the pointer
+  cursor appears under Ctrl+hover). Footnote references jump on
+  RET/click instead. (TODO/priority/checkbox chips *are*
+  clickable on plain click - see the editor doc in the app repo.)
 - =File= to an .org file: opens it and jumps to the ::search
   target if any. =File= to a directory: shows it in the Files
   panel. Other files: handed to the OS opener.
@@ -70,22 +71,28 @@ After a =file:= link, everything after =::= is parsed by
   Miss -> status "No entry with ID ...". This requires the target
   file to be indexed; an ID that exists only in an unindexed file
   does not resolve.
-- =Fuzzy=: searched *in the current buffer only* (Emacs searches
-  all agenda files too). Miss -> status message.
-- =CustomId= / standalone =Coderef=: status message
-  ("Custom ID link not resolved: X" / "Coderef not resolved: (X)") -
-  placeholders where resolution belongs.
+- =Fuzzy=: searched in the current buffer first; on a miss the
+  service index answers with an exact normalized-title match
+  across indexed files (Emacs searches the agenda files; unsaved
+  buffers are invisible until saved+indexed, same as =id:=).
+  Multiple hits open the first in file,start order with a status
+  note. Miss everywhere -> status message.
+- =CustomId=: same-buffer search for the heading whose own
+  =CUSTOM_ID= property matches (descendants never inherit it).
+  Miss -> status message. (Index-wide CUSTOM_ID lookup is not
+  built; properties JSON in the index could answer it later.)
+- Standalone =Coderef=: literal "(label)" search in the current
+  buffer. Miss -> status message.
 - =Unsupported=: the reason string goes to the status line.
 - A separate command copies the link address (=org-copy-link-address=):
   for =File= it copies the absolute resolved path, =External= the
   URI, =Id= the =id:...= form, everything else the raw target text.
 
-Quirk: activation re-classifies the raw text at the caret with
-=classify_link_for=, which assumes bracket-link shape. Plain and
-angle links therefore take the bracket classification path (plain
-URLs still classify as Url and work; angle =<https://...>= keeps its
-brackets in the raw text fed to the classifier - treat angle-link
-following as best-effort, not a tested path).
+Activation is shape-aware: the editor returns the link node's own
+classification (=Link::classified()=) and =raw_link()= (angle
+brackets stripped, bracket escapes resolved), so bracket, plain
+and angle links all follow the same path. =classify_link_for=
+remains for raw strings and also strips one surrounding =<…>=.
 
 * Why the unsupported set looks like this
 
@@ -98,66 +105,60 @@ formulas and capture:
   not be able to run anything. Same policy class as rejecting
   Elisp/Calc in =#+TBLFM:= and refusing =%(sexp)= in capture.
 - *Never execute silently through the OS either*: an unknown
-  =type:= is passed to the OS opener literally, which for custom
-  types (and =#+LINK:= abbreviations, below) usually goes nowhere.
-  That failure is visible (OS error in the status line), not silent.
+  =type:= with no =#+LINK:= abbreviation is passed to the OS
+  opener literally, which usually goes nowhere. That failure is
+  visible (OS error in the status line), not silent.
 - =help:= / =shortdoc:= would need Emacs help-node rendering; there
   is no help system to open, so they are refused instead of being
   passed to the OS as nonsense URIs.
 
 * Known gaps (ranked by likely annoyance)
 
-1. *CUSTOM_ID resolution missing.* =[[#my-id]]= and
-   =file:x.org::#my-id= do not find the heading carrying
-   =:CUSTOM_ID: my-id=. Org-in-Emacs registers custom IDs from
-   every heading property drawer; we parse the properties but never
-   build that index. Fix shape: at follow time, search the current
-   document (standalone) / target document (file::#...) for a
-   property drawer containing =CUSTOM_ID=; optionally index-wide
-   like =id:= (which would need a service index column).
-2. *Coderef standalone.* =[[(label)]]= is refused, although
-   =file:x.org::(label)= works as a literal search. Fix shape:
-   resolve standalone coderefs with the same literal search in the
-   current buffer.
-3. *Radio links.* orgcst deliberately does not turn prose
-   matching a radio target into a link node (that match is a
+1. *Radio links are visual only.* orgcst deliberately does not turn
+   prose matching a radio target into a link node (that match is a
    query, =Document::radio_links=), and the core maps the =Radio=
    classification to Unsupported. The defining occurrence
-   (=<<<important info>>>) renders as plain text. Fix shape: the
-   editor/app would need to run the radio query and follow to the
-   target definition - a deliberate feature, not a bugfix.
-4. *=::/regexp/= is a substring search.* Fix shape: a regex
-   engine dependency in core (currently regex-free by design) or
-   accept-and-document. Until then, patterns containing regex
-   metacharacters silently do the wrong thing - the most dangerous
-   kind of partial.
-5. *#+LINK: abbreviations not expanded.* orgcst parses
-   =#+LINK: doi https://doi.org/= definitions (=link_abbrevs()=),
-   but link *types* come only from the parse configuration, which
-   the app fills with defaults - abbrev expansion never happens,
-   so =[[doi:10.1000/xyz]]= becomes =External("doi:10.1000/xyz")=.
-   Fix shape: expansion at resolve time (the definitions are facts
-   of the document; expansion is a following-time operation, which
-   is exactly where orgcst leaves it).
-6. *Fuzzy links are same-file only* (Emacs also searches other
-   agenda files). The index could answer this like =id:= does.
+   (=<<<important info>>>) renders as a name chip and occurrences
+   as muted text; following them (Emacs =C-c C-c=) is not built.
+2. *=::/regexp/= is a substring search.* Deliberate v1 limit: the
+   core has no regex engine, so a pattern with metacharacters
+   searches literally and the app warns in the status line
+   (=regexp_looks_like_regexp=). Full support would add a regex
+   dependency in core and decide the Emacs-dialect differences
+   (\\(, \\|).
+3. *CUSTOM_ID is same-file only.* =[[#id]]= searches the current
+   buffer. An index-wide answer (like =id:=) would need a
+   custom_id column in the service index; the properties JSON is
+   already stored, so a scan fallback is possible meanwhile.
+4. *Fuzzy falls back to the index, not to unindexed files.*
+   Headings in files outside =org_dir= or not yet rescanned are
+   invisible to the cross-file fallback (same limitation as =id:=).
+5. *Plain abbreviated links are not recognized as links.*
+   =#+LINK:= expansion happens at follow time for bracket/plain
+   links the parser already recognized. A plain =doi:10…= in prose
+   only becomes a =LINK= node when the parse config knows the
+   type; a two-pass parse (collect abbrev keys, reparse with
+   =with_link_types=) is a possible phase 2.
+6. *Quoted multiword #+LINK: keys* (=#+LINK: "Nu Html Checker" …=)
+   misparse in orgcst's whitespace-token key reading (inherited
+   limitation, affects expansion keys with spaces).
 
 * Images (a link behavior of its own)
 
-A link previews inline *only* when all of these hold
-(=image_preview_path= + editor):
+A link previews inline when (=image_preview_path= + editor):
 
-- it is a bare =file:= link with *no description*;
-- the target extension is png/jpg/jpeg/gif/webp/svg/bmp/ico;
-- the file exists on disk;
-- the link is the *entire trimmed line* (standalone line).
+- it is a standalone-line =file:= link (whole trimmed line);
+- the target extension is png/jpg/jpeg/gif/webp/svg/bmp/ico/avif
+  (the mimetype proxy; dimensions are sniffed from the bytes);
+- a description is allowed and becomes the caption under the
+  image; without one, an affiliated =#+CAPTION:= supplies it.
 
-Everything else - =[[file:img.png][caption]]=, an image link in
-mid-paragraph, an image link inside a table cell - renders as
-ordinary link-styled text (in cells: description-only, like other
-cell links). An unloadable standalone image degrades to its raw
-link text; there is no placeholder. See =docs/editor.org= in the
-app repo for the visual side.
+A missing/unloadable standalone image paints a grey placeholder
+box naming the file (never raw link text). Everything else - an
+image link mid-paragraph, an image link inside a table cell -
+renders as ordinary link-styled text (in cells: description-only,
+like other cell links). See =docs/editor.org= in the app repo for
+the visual side.
 
 * Examples
 
@@ -167,10 +168,10 @@ app repo for the visual side.
 [[file:code.rs::(setup)]]                -> opens code.rs, finds "(setup)"
 [[id:9f2c...]]                             -> jumps via index to that entry
 [[Plain Heading]]                        -> same-file heading jump
-[[#links]]                               -> STATUS: Custom ID link not resolved: links
+[[#links]]                               -> jumps to the heading with CUSTOM_ID links
 [[(setup)]]                              -> STATUS: Coderef not resolved: (setup)
 [[shell:ls -la]]                         -> STATUS: shell: links are never executed
-[[doi:10.1000/xyz]]                      -> External("doi:10.1000/xyz") -> OS opener
+[[doi:10.1000/xyz]]                      -> https://doi.org/10.1000/xyz (with #+LINK: doi), else External literal
 https://orgmode.org                      -> External, OS opener
-<<<important>>> ... important              -> definition: related plain text; occurrence: plain text
+<<<important>>> ... important              -> definition chip; occurrence muted text (no follow in v1)
 #+end_example
