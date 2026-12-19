@@ -640,14 +640,18 @@ pub fn set_property(
 /// (adding one when absent), propagate parent boxes, and refresh
 /// statistics cookies in the affected subtree.
 fn smallest_item_at(doc: &Document, offset: usize) -> Result<Item, OpError> {
+    // An offset exactly at an item's start is also the previous
+    // sibling's end boundary (ranges are inclusive here), so pick
+    // by greatest start first — the item beginning at the offset —
+    // then by smallest length (innermost item).
     doc.map::<Item>()
         .filter(|it| {
             let r = it.range();
             u32::from(r.start()) as usize <= offset && offset <= u32::from(r.end()) as usize
         })
-        .min_by_key(|it| {
+        .max_by_key(|it| {
             let r = it.range();
-            u32::from(r.end()) - u32::from(r.start())
+            (r.start(), std::cmp::Reverse(r.end() - r.start()))
         })
         .ok_or_else(|| OpError::Invalid("no list item at offset".into()))
 }
@@ -1388,6 +1392,24 @@ mod tests {
         let kid2 = out.text.find("open kid").unwrap();
         let out2 = toggle_checkbox_binary(&out.text, &cfg, kid2).unwrap();
         assert!(out2.text.contains("- [ ] open kid"), "{}", out2.text);
+    }
+
+    #[test]
+    fn checkbox_toggle_at_item_start_hits_that_item() {
+        // GUI checkbox clicks pass the item's start offset, which is
+        // also the previous sibling's end boundary: the toggle must
+        // hit the item starting there, not the (shorter) previous one.
+        let cfg = CoreConfig::default();
+        let src = "- [X] a\n- [X] longer second item\n- [ ] third\n";
+        let second = src.find("- [X] longer").unwrap();
+        let out = toggle_checkbox_binary(src, &cfg, second).unwrap();
+        assert!(out.text.contains("- [X] a\n"), "{}", out.text);
+        assert!(
+            out.text.contains("- [ ] longer second item"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("- [ ] third"), "{}", out.text);
     }
 
     #[test]
