@@ -98,7 +98,7 @@ Semantics *not* implemented in ops:
 - *LOGBOOK state-change logging*: entering/leaving states does not
   append "- State ..." lines to a LOGBOOK drawer. The drawer is
   preserved verbatim (it's just text to us); nothing reads it back
-  either (the Logbook agenda view reads =CLOSED:=, not LOGBOOK).
+  either.
 - Effort estimates, clock *resolution* (clocked-in time display),
   refiling rules beyond the app's own commands.
 

@@ -182,9 +182,6 @@ pub struct CoreConfig {
     /// Deduplicate Today items per entry (Emacs: opt-in; Org Paper: on).
     #[serde(default = "default_true")]
     pub agenda_dedup: bool,
-    /// Tag name (or file-name fragment) making an entry a Someday item.
-    #[serde(default = "default_someday_tag")]
-    pub someday_tag: String,
     #[serde(default = "default_true")]
     pub tag_inheritance: bool,
     #[serde(default)]
@@ -223,10 +220,6 @@ fn default_warning_days() -> i64 {
     14
 }
 
-fn default_someday_tag() -> String {
-    "someday".to_string()
-}
-
 impl Default for CoreConfig {
     fn default() -> Self {
         CoreConfig {
@@ -239,7 +232,6 @@ impl Default for CoreConfig {
             deadline_warning_days: default_warning_days(),
             future_repeats: FutureRepeats::default(),
             agenda_dedup: true,
-            someday_tag: default_someday_tag(),
             tag_inheritance: true,
             tags_exclude_from_inheritance: Vec::new(),
             align_tags_column: Some(-77),

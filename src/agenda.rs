@@ -19,8 +19,7 @@ pub const MAX_OCCURRENCE_ITERATIONS: usize = 400;
 pub enum AgendaKind {
     Scheduled,
     Deadline,
-    Closed,
-    /// Anytime / Someday / All list membership (no date drives it).
+    /// `All` list membership (no date drives it).
     Todo,
     /// Plain active timestamp in the entry body (agenda event).
     Timestamp,
@@ -37,15 +36,7 @@ pub struct AgendaItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgendaView {
     Today,
-    Upcoming {
-        days: i64,
-    },
-    Anytime,
-    Someday,
     All,
-    Logbook {
-        days: i64,
-    },
     /// Seven days starting at `start` (agenda week view).
     Week {
         start: Date,
@@ -217,13 +208,9 @@ pub fn next_on_or_after(ts: &TimestampData, day: Date) -> Option<Date> {
     occurrences_in(ts, day, end).into_iter().next()
 }
 
-fn sort_items(items: &mut Vec<AgendaItem>, entries: &[Entry], cfg: &CoreConfig, descending: bool) {
+fn sort_items(items: &mut Vec<AgendaItem>, entries: &[Entry], cfg: &CoreConfig) {
     items.sort_by(|a, b| {
-        let ord = if descending {
-            b.date.cmp(&a.date)
-        } else {
-            a.date.cmp(&b.date)
-        };
+        let ord = a.date.cmp(&b.date);
         ord.then_with(|| {
             let ea = &entries[a.entry];
             let eb = &entries[b.entry];
@@ -241,9 +228,8 @@ fn dedup(items: Vec<AgendaItem>) -> Vec<AgendaItem> {
     let rank = |k: AgendaKind| match k {
         AgendaKind::Deadline => 0,
         AgendaKind::Scheduled => 1,
-        AgendaKind::Closed => 2,
-        AgendaKind::Todo => 3,
-        AgendaKind::Timestamp => 4,
+        AgendaKind::Todo => 2,
+        AgendaKind::Timestamp => 3,
     };
     let mut best: HashMap<(usize, i64), AgendaItem> = HashMap::new();
     for it in items {
@@ -372,51 +358,7 @@ pub fn agenda(
             if cfg.agenda_dedup {
                 items = dedup(items);
             }
-            sort_items(&mut items, entries, cfg, false);
-        }
-        AgendaView::Upcoming { days } => {
-            let from = today.add_days(1);
-            let to = today.add_days(days);
-            for (i, e) in entries.iter().enumerate().filter(|(i, _)| live(*i)) {
-                for (ts, kind) in [
-                    (e.scheduled.as_ref(), AgendaKind::Scheduled),
-                    (e.deadline.as_ref(), AgendaKind::Deadline),
-                ] {
-                    let Some(ts) = ts else { continue };
-                    let occ = kind_repeater_filter(ts, cfg, &occurrences_in(ts, from, to));
-                    for date in occ {
-                        items.push(AgendaItem {
-                            entry: i,
-                            kind,
-                            date,
-                        });
-                    }
-                }
-            }
-            if cfg.agenda_dedup {
-                // Dedup only exact entry+date collisions here (upcoming
-                // legitimately lists an entry on several dates).
-                let mut seen: HashMap<(usize, i64, AgendaKind), ()> = HashMap::new();
-                items.retain(|it| {
-                    seen.insert((it.entry, it.date.to_days(), it.kind), ())
-                        .is_none()
-                });
-                // Same entry+date via both slots: keep deadline.
-                items = {
-                    let mut m: HashMap<(usize, i64), AgendaItem> = HashMap::new();
-                    for it in items {
-                        let k = (it.entry, it.date.to_days());
-                        match m.get(&k) {
-                            Some(cur) if cur.kind == AgendaKind::Deadline => {}
-                            _ => {
-                                m.insert(k, it);
-                            }
-                        }
-                    }
-                    m.into_values().collect()
-                };
-            }
-            sort_items(&mut items, entries, cfg, false);
+            sort_items(&mut items, entries, cfg);
         }
         AgendaView::Week { start } => {
             let end = start.add_days(6);
@@ -495,8 +437,7 @@ pub fn agenda(
                     AgendaKind::Deadline => 0,
                     AgendaKind::Scheduled => 1,
                     AgendaKind::Timestamp => 2,
-                    AgendaKind::Closed => 3,
-                    AgendaKind::Todo => 4,
+                    AgendaKind::Todo => 3,
                 };
                 let mut best: HashMap<(usize, i64), AgendaItem> = HashMap::new();
                 for it in items {
@@ -510,46 +451,20 @@ pub fn agenda(
                 }
                 items = best.into_values().collect();
             }
-            sort_items(&mut items, entries, cfg, false);
+            sort_items(&mut items, entries, cfg);
         }
-        AgendaView::Anytime | AgendaView::Someday | AgendaView::All => {
+        AgendaView::All => {
             for (i, e) in entries.iter().enumerate().filter(|(i, _)| live(*i)) {
                 if e.is_done || e.todo.is_none() {
                     continue;
                 }
-                let include = match view {
-                    AgendaView::Anytime => {
-                        e.scheduled.is_none() && e.deadline.is_none() && !e.is_someday(cfg)
-                    }
-                    AgendaView::Someday => e.is_someday(cfg),
-                    _ => true, // All
-                };
-                if include {
-                    items.push(AgendaItem {
-                        entry: i,
-                        kind: AgendaKind::Todo,
-                        date: today,
-                    });
-                }
+                items.push(AgendaItem {
+                    entry: i,
+                    kind: AgendaKind::Todo,
+                    date: today,
+                });
             }
-            sort_items(&mut items, entries, cfg, false);
-        }
-        AgendaView::Logbook { days } => {
-            let from = today.add_days(-(days - 1));
-            for (i, e) in entries.iter().enumerate().filter(|(i, _)| live(*i)) {
-                if let Some(ts) = &e.closed {
-                    if let Some(d) = ts.date_parsed() {
-                        if d >= from && d <= today {
-                            items.push(AgendaItem {
-                                entry: i,
-                                kind: AgendaKind::Closed,
-                                date: d,
-                            });
-                        }
-                    }
-                }
-            }
-            sort_items(&mut items, entries, cfg, true);
+            sort_items(&mut items, entries, cfg);
         }
     }
     items
@@ -626,27 +541,19 @@ mod tests {
     }
 
     #[test]
-    fn upcoming_and_lists() {
+    fn all_list() {
         let (es, today, cfg) = setup();
-        let up = agenda(&es, AgendaView::Upcoming { days: 30 }, today, &cfg);
-        let ts = titles(&es, &up);
-        assert!(ts.contains(&"DeadlineFar"), "{ts:?}");
-        assert!(ts.contains(&"RepeaterSched"), "{ts:?}");
-        assert!(ts.contains(&"DeadlineSoon"), "{ts:?}");
-        assert!(!ts.contains(&"SchedToday"), "{ts:?}");
-
-        let any = agenda(&es, AgendaView::Anytime, today, &cfg);
-        assert_eq!(titles(&es, &any), vec!["PlainTask"]);
-
-        let some = agenda(&es, AgendaView::Someday, today, &cfg);
-        assert_eq!(titles(&es, &some), vec!["SomedayTask"]);
-
         let all = agenda(&es, AgendaView::All, today, &cfg);
-        assert!(titles(&es, &all).contains(&"PlainTask"));
-        assert!(!titles(&es, &all).contains(&"DoneOld"));
-
-        let log = agenda(&es, AgendaView::Logbook { days: 7 }, today, &cfg);
-        assert_eq!(titles(&es, &log), vec!["ClosedTask"]);
+        let ts = titles(&es, &all);
+        // Every live TODO entry, dated or not; DONE excluded.
+        assert!(ts.contains(&"PlainTask"), "{ts:?}");
+        assert!(ts.contains(&"SomedayTask"), "{ts:?}");
+        assert!(ts.contains(&"SchedToday"), "{ts:?}");
+        assert!(!ts.contains(&"DoneOld"), "{ts:?}");
+        assert!(!ts.contains(&"DoneToday"), "{ts:?}");
+        assert!(!ts.contains(&"ClosedTask"), "{ts:?}");
+        assert!(!ts.contains(&"CommentedTask"), "{ts:?}");
+        assert!(all.iter().all(|it| it.kind == AgendaKind::Todo));
     }
 
     #[test]

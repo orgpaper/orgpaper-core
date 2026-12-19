@@ -1,10 +1,13 @@
 //! Org capture templates (v1 subset) and insertion into documents.
 //!
-//! Supported escapes: `%? %U %T %u %t %i %a %A %l %L %c %x %k %K %n %f %F
-//! %<fmt>` and the prompt forms `%^{prompt|default}`, `%^g`, `%^t`/`%^T`/
-//! `%^u`/`%^U` (answered through `prompt_answers`, otherwise recorded in
-//! [`Expanded::prompts`] for the UI to ask and re-expand). `%(sexp)`,
-//! `%[file]` and `%:keyword` have no Rust equivalent and are errors.
+//! Supported escapes: `%? %U %T %u %t %i %n %f %F %<fmt>` and the
+//! prompt forms `%^{prompt|default}`, `%^g`, `%^t`/`%^T`/`%^u`/`%^U`
+//! (answered through `prompt_answers`, otherwise recorded in
+//! [`Expanded::prompts`] for the UI to ask and re-expand). The
+//! context escapes `%a %A %l %L %c %x %k %K` have no context source
+//! in this app (no annotation/link/clock/kill-ring/clipboard
+//! plumbing) and are errors, like `%(sexp)`, `%[file]` and
+//! `%:keyword`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,14 +21,8 @@ use crate::date::{Date, DateTime, month_short};
 pub struct CaptureCtx {
     pub now: Option<DateTime>,
     pub initial: String,
-    pub annotation: String,
-    /// Link for `%a`/`%l` when the capture comes from a link.
-    pub link: Option<String>,
     pub file: Option<PathBuf>,
     pub user: String,
-    pub clocked_title: Option<String>,
-    pub kill_ring_head: Option<String>,
-    pub clipboard: Option<String>,
     /// Answers to `%^{…}` / `%^g` prompts, keyed by prompt text.
     pub prompt_answers: HashMap<String, String>,
 }
@@ -161,16 +158,14 @@ pub fn expand(template: &str, ctx: &CaptureCtx) -> Result<Expanded, String> {
             'u' => out.push_str(&stamp(now, false, false)),
             't' => out.push_str(&stamp(now, true, false)),
             'i' => out.push_str(&ctx.initial),
-            'a' | 'A' => out.push_str(if ctx.annotation.is_empty() {
-                ctx.link.as_deref().unwrap_or("")
-            } else {
-                &ctx.annotation
-            }),
-            'l' => out.push_str(ctx.link.as_deref().unwrap_or(&ctx.annotation)),
-            'L' => out.push_str(ctx.link.as_deref().unwrap_or("")),
-            'c' => out.push_str(ctx.kill_ring_head.as_deref().unwrap_or("")),
-            'x' => out.push_str(ctx.clipboard.as_deref().unwrap_or("")),
-            'k' | 'K' => out.push_str(ctx.clocked_title.as_deref().unwrap_or("")),
+            // No annotation/link/clock/kill-ring/clipboard contexts
+            // exist (%a %A %l %L %c %x %k %K): unsupported, like the
+            // other missing escapes below.
+            'a' | 'A' | 'l' | 'L' | 'c' | 'x' | 'k' | 'K' => {
+                return Err(format!(
+                    "unsupported capture escape %{esc} (no such context in Org Paper)"
+                ));
+            }
             'n' => out.push_str(&ctx.user),
             'f' => out.push_str(
                 ctx.file
@@ -386,7 +381,6 @@ mod tests {
                 Some((10, 30)),
             )),
             initial: "selected text".into(),
-            annotation: "[[file:a.org::*H]]".into(),
             user: "judaew".into(),
             ..Default::default()
         }
@@ -394,10 +388,10 @@ mod tests {
 
     #[test]
     fn expands_escapes() {
-        let e = expand("* TODO %? %U %t %i %a %< %Y-%m-%d>", &ctx()).unwrap();
+        let e = expand("* TODO %? %U %t %i %< %Y-%m-%d>", &ctx()).unwrap();
         assert_eq!(
             e.text,
-            "* TODO  [2026-12-15 Tue 10:30] <2026-12-15 Tue> selected text [[file:a.org::*H]]  2026-12-15"
+            "* TODO  [2026-12-15 Tue 10:30] <2026-12-15 Tue> selected text  2026-12-15"
         );
         assert_eq!(e.cursor, Some(7));
     }
@@ -418,6 +412,15 @@ mod tests {
     #[test]
     fn rejects_elisp_escape() {
         assert!(expand("%(message 1)", &ctx()).is_err());
+    }
+
+    #[test]
+    fn rejects_context_escapes_without_source() {
+        // No annotation/link/clock/kill-ring/clipboard contexts
+        // exist; these error instead of expanding to empty text.
+        for esc in ["%a", "%A", "%l", "%L", "%c", "%x", "%k", "%K"] {
+            assert!(expand(esc, &ctx()).is_err(), "{esc} should error");
+        }
     }
 
     #[test]

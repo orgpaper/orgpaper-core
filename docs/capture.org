@@ -15,7 +15,10 @@ Status snapshot: 2026-12-19.
    table per template, with =key=, =name=, =file=, optional
    =headline=, =template=. Defaults shipped are the
    classic =t= (Task), =s= (Scheduled Task), =l= (Link/Bookmark).
-2. =C-c c= (=org-capture=) opens a minibuffer picker by key;
+2. The modeline Capture button or =M-x org-capture= opens a
+   minibuffer picker (fuzzy filter, RET runs the template; a
+   template's =key= is an identifier in config, not a keybinding,
+   and the picker shows no key hints);
    =capture_expand= runs the core expander.
 3. Unanswered prompts (=Expanded.prompts=) are asked one by one in
    the minibuffer (=PendingCapture= in the app), answers are stored
@@ -36,19 +39,14 @@ Status snapshot: 2026-12-19.
 | =initial=        | current selection text (=%i=)                           |
 | =file=           | current buffer's file (=%f= / =%F=); none for *scratch* |
 | =user=           | =$USER= env var (=%n=)                                  |
-| =annotation=     | *always empty*                                          |
-| =link=           | *always None*                                           |
-| =clocked_title=  | *always None* (no org-clock link context is tracked)    |
-| =kill_ring_head= | *always None* (editor kill ring is not exposed here)    |
-| =clipboard=      | *always None*                                           |
 
-Consequence: in the GUI, =%a %A %l %L %c %x %k %K= all expand to the
-empty string today, even though the core knows how to insert them.
-They become useful only when a caller supplies the context - which
-the app does not yet do for any capture invocation (there is no
-"capture from link at point", "capture clocked task", or clipboard
-source wired up). The core unit tests exercise them with synthetic
-contexts.
+There are no annotation/link/clock/kill-ring/clipboard contexts in
+the core or the GUI, so =%a %A %l %L %c %x %k %K= are unsupported
+and fail the whole capture with an error, like the other missing
+escapes below. If a context source is ever wired up (capture from
+link at point, clocked task, clipboard), the corresponding
+escapes can be reintroduced deliberately - with tests, not by
+silently expanding to empty text.
 
 ** Escape reference
 
@@ -62,13 +60,7 @@ Supported (Emacs meaning preserved unless noted):
 | =%u=, =%U=     | inactive timestamp (date / date + time) | yes                                     |
 | =%<fmt>=       | formatted time                          | partial (see notes below)               |
 | =%i=           | initial content (the selection)         | yes                                     |
-| =%a=, =%A=     | annotation, or stored link              | partial (core yes, GUI empty)           |
-| =%l=           | literal link                            | partial (core yes, GUI empty)           |
-| =%L=           | link contents, no brackets              | partial (core yes, GUI empty)           |
-| =%c=           | kill ring head                          | partial (core yes, GUI empty)           |
-| =%x=           | clipboard contents                      | partial (core yes, GUI empty)           |
-| =%k=           | clocked task title                      | partial (core yes, GUI empty)           |
-| =%K=           | link to clocked task                    | partial (inserts the title, as %k does) |
+| =%a %A %l %L %c %x %k %K= | annotation/link/clock/kill-ring/clipboard contexts | missing (error; no such contexts) |
 | =%n=           | user name                               | yes (from $USER)                        |
 | =%f=, =%F=     | buffer file name / full path            | yes                                     |
 | =%^{prompt}=   | ask for text, optional =\|default= part | partial (no completion table)           |
@@ -85,10 +77,6 @@ Deviations and quirks in the partial rows:
 - =%<fmt>=: seconds (%S) are always "00" (our date-time has no
   seconds field); unknown format codes are copied through literally.
 - =%i=: no per-line indentation prefixing like Emacs.
-- =%A= does not ask for a description; it behaves exactly like =%a=.
-- =%l= falls back to the annotation when no link is set (Emacs: link
-  only). =%L= inserts the link string as supplied; stripping any
-  brackets is the caller's job.
 - =%^{prompt|default|completion...}=: everything after the first
   =|= becomes the default text verbatim; there is no completion table.
 - =%^{PROMPT}X= (for example =%^{Birthday}t=): the prompt works,
@@ -127,7 +115,7 @@ This is the most valuable of the three to implement: template
 *fragments* (a shared properties header, a weekly review skeleton)
 are the main real-world use.
 
-*** =%:keyword= - link-type annotation properties (feasible, gated on contexts)
+*** =%:keyword= - link-type annotation properties (missing)
 
 Per the Org manual, =%:keyword= inserts values stored for the
 specific link type the capture was invoked from (bbdb =%:name=,
@@ -135,18 +123,13 @@ gnus =%:group=/mail headers, info =%:file=/=%:node=, w3m =%:url=,
 org-protocol =%:link=/=%:description=, ...). It is *not* about the
 properties of the heading at point - a common misconception.
 
-- Core change is small: add a keyword -> value map to =CaptureCtx=,
-  resolve =%:name= from it (missing keyword -> empty or error;
-  Emacs substitutes empty for unknown annotation properties in the
-  common types - pick error to match our fail-fast style, or empty
-  to match Emacs; decide before implementing).
-- The real work is upstream: the app currently has *no annotation
-  source at all* (=%a= is always empty, see the context table).
-  Until something can store link annotation properties (a
-  "capture from link at point" command, message/info contexts),
-  =%:keyword= would always expand empty. Implementing the escape
-  without the context plumbing is harmless but useless; implement
-  them together or not at all.
+There is no annotation or link context source in the core or the
+GUI (see the context table), so =%:keyword= errors like the other
+missing escapes. Implementing it needs a context source first (a
+"capture from link at point" command, message/info contexts) plus
+a keyword -> value map in =CaptureCtx=; error-vs-empty for unknown
+keywords should be decided together with that plumbing (our
+fail-fast style suggests error). Until then: not implemented.
 
 *** =%(sexp)= - evaluates an Elisp expression (blocked by architecture)
 

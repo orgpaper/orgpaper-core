@@ -24,19 +24,13 @@ The views are the =AgendaView= enum (agenda.rs:38):
 | =Today=          | overdue + due today + deadline warnings   | modeline counts only |
 | =Week { start }= | 7 days from =start=, day-grouped          | "Agenda" panel tab   |
 | =All=            | every live TODO entry, no date            | "TODOs" panel tab    |
-| =Upcoming{days}= | =today+1 .. today+days= occurrences       | *core only, no UI*   |
-| =Anytime=        | TODO without dates, not someday           | *core only, no UI*   |
-| =Someday=        | TODO whose tag/file matches =someday_tag= | *core only, no UI*   |
-| =Logbook {days}= | =CLOSED:= in the last =days= days         | *core only, no UI*   |
 
-Verdict on the "legacy views" question: after the agenda panel was
-reworked (Week + global TODO list tabs), four views lost their UI
-entry points but kept their core implementation and tests. They are
-*orphaned, not wrong*. =Today= likewise stopped being a panel - it
-now feeds only the modeline text "Agenda N today · M overdue"
-(=workspace.rs= =refresh_stats=). If we ever re-add tabs or custom
-commands, these four are ready-made building blocks; until then they
-exist only as library API.
+These three are the whole view set: =Today= stopped being a panel
+and feeds only the modeline text "Agenda N today · M overdue"
+(=workspace.rs= =refresh_stats=). The other Emacs views
+(=Upcoming=, =Anytime=, =Someday=, =Logbook=) are not implemented
+- they were removed from the core (no UI ever wired them); see
+"Not implemented" below.
 
 ** Common rules for all views
 
@@ -44,8 +38,7 @@ exist only as library API.
   =COMMENT= heading (=is_effectively_commented= walks ancestors).
 - *Sorting*: by date, then effective priority rank (numeric
   cookies sort before letters: rank = the numeric value, so [#0]
-  precedes [#A]), then file path, then byte offset. =Logbook= sorts
-  by date *descending* instead.
+  precedes [#A]), then file path, then byte offset.
 - *Occurrences* are generated arithmetically from the base date
   (day/week steps jump straight to the window; month/year step in
   months; hour steps in absolute hours), capped at
@@ -104,30 +97,11 @@ the Monday of the displayed week):
   (deadline > scheduled > timestamp), regardless of the dedup
   config - the week grid is a calendar, one cell per entry per day.
 
-*** Upcoming { days }
+*** All
 
-Occurrences of scheduled/deadline timestamps in =today+1 .. today+days=.
-Repeater filtering follows =future_repeats= (=All= / =Next= =
-only the first future occurrence / =None= = hide repeats, show the
-base date only if it is in the window).
-
-*** Anytime / Someday / All
-
-Flat TODO lists (kind =Todo=, date = today; DONE entries and entries
-without a TODO keyword are excluded):
-
-- =Anytime=: no SCHEDULED, no DEADLINE, and not someday.
-- =Someday=: =is_someday= - a tag equal to =someday_tag= (default
-  ="someday"=, case-insensitive, searched in own+inherited+file tags)
-  *or* the file name containing that fragment.
-- =All=: every live TODO entry, dated or not.
-
-*** Logbook { days }
-
-Entries whose =CLOSED:= date falls in =today-(days-1) .. today=,
-newest first. Note this reads the =CLOSED:= line, *not* LOGBOOK
-drawer state-change lines (those are not modeled - see
-=docs/semantics.org=).
+Flat TODO list (kind =Todo=, date = today; DONE entries and entries
+without a TODO keyword are excluded): every live TODO entry,
+dated or not.
 
 ** The dedup deviation (what was that about?)
 
@@ -138,7 +112,7 @@ that collapsing on. Precisely, =dedup()= in agenda.rs does two
 passes:
 
 1. Collapse per (entry, date): keep one item, preferring
-   Deadline > Scheduled > Closed > Todo > Timestamp.
+   Deadline > Scheduled > Todo > Timestamp.
 2. Collapse per entry: keep only the earliest remaining item
    (date, then kind rank). So in =Today= an entry appears
    *at most once*, even if its SCHEDULED occurrence is overdue
@@ -146,9 +120,7 @@ passes:
    deadline).
 
 Scope per view: =Today= applies both passes when the config is on;
-=Upcoming= only collapses exact (entry, date) collisions (an entry
-legitimately appears on several future dates); =Week= always
-collapses per (entry, date), config or not.
+=Week= always collapses per (entry, date), config or not.
 
 Set =agenda_dedup = false= in =init.org= to get Emacs-style
 separate Scheduled/Deadline lines.
@@ -178,6 +150,7 @@ The core returns =(entry index, kind, date)= triples. The service
 | Feature                                      | Status      | Notes                                         |
 | -------------------------------------------- | ----------- | --------------------------------------------- |
 | Custom agenda commands / block agenda        | missing     | fixed views only                              |
+| Upcoming/Anytime/Someday/Logbook views       | missing     | removed from core (no UI ever wired them)     |
 | Search views (tag/regexp/property search)    | missing     | tag chip filter in UI is a post-filter only   |
 | Clock report grid (=org-agenda-clockreport=) | non-goal v1 | see app-repo DEFERRED.org                     |
 | Habits graph                                 | non-goal v1 | habit interval (.+1d/3d) round-trips lossless |

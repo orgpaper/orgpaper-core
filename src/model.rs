@@ -430,15 +430,6 @@ impl Entry {
             .map(|(_, v)| v.as_str())
     }
 
-    pub fn is_someday(&self, cfg: &CoreConfig) -> bool {
-        let tag = cfg.someday_tag.to_lowercase();
-        self.tags_all.iter().any(|t| t.to_lowercase() == tag)
-            || self
-                .file
-                .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase().contains(&tag))
-                .unwrap_or(false)
-    }
 }
 
 /// Extract every task (outline or inline task) from `doc` as owned entries.
