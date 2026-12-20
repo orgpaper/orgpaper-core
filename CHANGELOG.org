@@ -11,6 +11,13 @@ This changelog is written in Org syntax, like the rest of the project's document
 
 ** [Unreleased]
 
+** [0.3.2] -- 2026-12-20
+
+*** Fixed
+- Replace the local =orgcst= path dependency with the Git dependency
+  pinned to =v0.4.0=. This allows Cargo to resolve =orgpaper-core= when
+  consumed as a Git dependency.
+
 ** [0.3.1] -- 2026-12-20
 
 *** Fixed

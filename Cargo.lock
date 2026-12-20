@@ -29,13 +29,14 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "orgcst"
 version = "0.4.0"
+source = "git+https://github.com/orgpaper/orgcst?tag=v0.4.0#1c118e8b4f109a46135cde667ac8ac5533f22ad4"
 dependencies = [
  "rowan",
 ]
 
 [[package]]
 name = "orgpaper-core"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "orgcst",
  "serde",
