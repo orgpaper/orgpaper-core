@@ -196,20 +196,74 @@ fn sz(r: orgcst::TextRange) -> (usize, usize) {
     (u32::from(r.start()) as usize, u32::from(r.end()) as usize)
 }
 
-/// Ranges never spellchecked: src/example/comment block bodies, whole
-/// links, timestamps, clock lines, `#+KEY:` lines and drawers.
+fn line_range(src: &str, pos: usize) -> (usize, usize) {
+    let start = src[..pos.min(src.len())]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let end = src[pos.min(src.len())..]
+        .find('\n')
+        .map(|i| pos + i)
+        .unwrap_or(src.len());
+    (start, end)
+}
+
+/// Ranges never spellchecked: src/example/comment/export block
+/// bodies, block marker lines (names/params like `clocktable`,
+/// `:maxlevel`, a custom `#+begin_foo`), whole links, timestamps,
+/// clock lines, `#+KEY:` lines, drawers, and the meta objects
+/// whose words are identifiers rather than prose (entities,
+/// footnote refs/labels, macros, citations, targets, export
+/// snippets, inline src/babel, LaTeX).
 pub fn exclusions_from_doc(doc: &Document) -> Vec<(usize, usize)> {
+    use orgcst::{FootnotePart, HasParts, Object};
+    let src = doc.source();
     let mut ranges = Vec::new();
     for block in doc.map::<orgcst::Block>() {
         if matches!(
             block.kind(),
-            BlockKind::Src | BlockKind::Example | BlockKind::Comment
+            BlockKind::Src | BlockKind::Example | BlockKind::Comment | BlockKind::Export
         ) {
             ranges.push(sz(block.interior_range()));
+        }
+        // Marker lines themselves (begin line with language/params,
+        // end line) are syntax, never prose.
+        let (bs, be) = sz(block.range());
+        if be > bs {
+            ranges.push(line_range(src, bs));
+            ranges.push(line_range(src, be - 1));
         }
     }
     for link in doc.links() {
         ranges.push(sz(link.range()));
+    }
+    for obj in doc.objects() {
+        match &obj {
+            Object::Entity(_)
+            | Object::FootnoteReference(_)
+            | Object::Macro(_)
+            | Object::Citation(_)
+            | Object::CitationReference(_)
+            | Object::Target(_)
+            | Object::RadioTarget(_)
+            | Object::ExportSnippet(_)
+            | Object::InlineSrcBlock(_)
+            | Object::InlineBabelCall(_)
+            | Object::LatexFragment(_)
+            | Object::LineBreak(_) => ranges.push(sz(obj.range())),
+            _ => {}
+        }
+    }
+    for def in doc.footnote_definitions() {
+        if let Some(lr) = def.part_range(FootnotePart::Label) {
+            ranges.push(sz(lr));
+        }
+    }
+    for env in doc.map::<orgcst::LatexEnvironment>() {
+        ranges.push(sz(env.latex_range()));
+    }
+    for bc in doc.map::<orgcst::BabelCall>() {
+        ranges.push(sz(bc.range()));
     }
     for ts in doc.timestamps() {
         ranges.push(sz(ts.range()));
@@ -309,5 +363,41 @@ mod tests {
         );
         let bad2 = check_tokens(&toks, &checker2);
         assert!(!bad2.iter().any(|b| b.word == "Kyiv"), "{bad2:?}");
+    }
+
+    #[test]
+    fn meta_objects_and_block_markers_are_excluded() {
+        let cfg = SpellConfig::default();
+        let src = "Text [fn:1] \\alpha src_rust{badword} [cite:@smith2020] <<anchor>> @@html:<b>x</b>@@ teh.\n\
+                   #+begin_customthing\nbody teh word\n#+end_customthing\n\
+                   #+begin_export html\n<b>badword</b>\n#+end_export\n\
+                   #+begin: clocktable :scope file :maxlevel 2\n#+end:\n\
+                   [fn:1] def teh here\n";
+        let doc = orgcst::parse(src);
+        let excl = exclusions_from_doc(&doc);
+        let toks = tokenize(src, &excl, &cfg);
+        let words: Vec<&str> = toks.iter().map(|t| t.text.as_str()).collect();
+        for banned in [
+            "fn",
+            "alpha",
+            "rust",
+            "badword",
+            "smith",
+            "anchor",
+            "html",
+            "b",
+            "x",
+            "customthing",
+            "clocktable",
+            "maxlevel",
+        ] {
+            assert!(!words.contains(&banned), "{banned} in {words:?}");
+        }
+        // Prose still checked, incl. footnote definition body.
+        assert_eq!(
+            words.iter().filter(|w| **w == "teh").count(),
+            3,
+            "{words:?}"
+        );
     }
 }
