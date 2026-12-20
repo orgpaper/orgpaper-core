@@ -89,7 +89,14 @@ pub fn resolve(source_file: &Path, c: &ClassifiedLink) -> Resolution {
         }
         LinkTarget::Id { path } => Resolution::Id(path.clone()),
         LinkTarget::CustomId { path } => Resolution::CustomId(path.clone()),
-        LinkTarget::Coderef { path } => Resolution::Coderef(path.clone()),
+        // orgcst keeps the surrounding parentheses in the path;
+        // the resolution carries the bare label.
+        LinkTarget::Coderef { path } => Resolution::Coderef(
+            path.strip_prefix('(')
+                .and_then(|p| p.strip_suffix(')'))
+                .unwrap_or(path.as_str())
+                .to_string(),
+        ),
         LinkTarget::Url { scheme, path } => Resolution::External(format!("{scheme}:{path}")),
         LinkTarget::Fuzzy { path } => Resolution::Fuzzy(path.clone()),
         LinkTarget::Radio { .. } => {
