@@ -227,11 +227,13 @@ pub fn exclusions_from_doc(doc: &Document) -> Vec<(usize, usize)> {
             ranges.push(sz(block.interior_range()));
         }
         // Marker lines themselves (begin line with language/params,
-        // end line) are syntax, never prose.
+        // end line) are syntax, never prose. The end marker line is
+        // the one starting at interior_range().1 — the block range
+        // end can sit on trailing blank lines after it.
         let (bs, be) = sz(block.range());
         if be > bs {
             ranges.push(line_range(src, bs));
-            ranges.push(line_range(src, be - 1));
+            ranges.push(line_range(src, sz(block.interior_range()).1));
         }
     }
     for link in doc.links() {
