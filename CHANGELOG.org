@@ -11,6 +11,21 @@ This changelog is written in Org syntax, like the rest of the project's document
 
 ** [Unreleased]
 
+** [0.3.1] -- 2026-12-20
+
+*** Fixed
+
+- Spellcheck no longer flags meta objects (footnote references
+  and definition labels, entities, macros, citations, targets,
+  export snippets, inline src/babel, LaTeX fragments/environments,
+  =#+call:= lines) or block marker lines (begin names/params and
+  the actual end-marker line, e.g. =#+end_customthing=,
+  =#+begin_export html=, dynamic block headers), which are
+  syntax/identifiers rather than prose.
+- Standalone coderef resolution strips the surrounding
+  parentheses from the label, so =[[(setup)]]= searches for
+  =(setup)= instead of =((setup))= and actually lands.
+
 ** [0.3.0] -- 2026-12-20
 
 *** Added
