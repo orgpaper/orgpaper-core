@@ -871,7 +871,7 @@ impl<'a> Lexer<'a> {
 fn parse_row_token(tok: &str) -> Result<RowSpec, String> {
     let t = tok.trim();
     if t.is_empty() {
-        return Ok(RowSpec::CurrentDefault);
+        return Ok(RowSpec::CURRENT_DEFAULT);
     }
     if let Some(rest) = t.strip_prefix('+') {
         let n: i64 = rest
@@ -929,7 +929,7 @@ fn roman_to_usize(s: &str) -> Option<usize> {
 /// `Current` row when the reference is column-only (added as a variant via
 /// extension trait hack avoided: RowSpec::Line(self) resolved at eval).
 impl RowSpec {
-    const CurrentDefault: RowSpec = RowSpec::Rel(0);
+    const CURRENT_DEFAULT: RowSpec = RowSpec::Rel(0);
 }
 
 // ---------------------------------------------------------------------------
