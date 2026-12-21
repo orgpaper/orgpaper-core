@@ -11,6 +11,23 @@ This changelog is written in Org syntax, like the rest of the project's document
 
 ** [Unreleased]
 
+*** Changed
+
+- Spellcheck tokenization no longer splits or routes words by
+  Unicode script: a token is a maximal letter run in any script
+  (mixed-script words like =pривіт= are checked whole), and
+  =SpellConfig= (=latin_lang= / =cyrillic_lang=) is replaced by
+  explicit buffer language lists. =code= and =verbatim= markup
+  are excluded from checking.
+- Language resolution is now a pure core function: buffer
+  override > file settings (=#+SPELL_LANGUAGES:= >
+  =jinx-languages= > =ispell-local-dictionary= > =#+LANGUAGE:=)
+  > user defaults, with bare-code (=uk=) and bare-dictionary
+  (=en_US= requested, =en= installed) matching against the
+  available dictionary stems. Local Variables are parsed as
+  static text only. =LanguageId= canonicalizes =uk-UA= to
+  =uk_UA= and keeps regions (=en_US= ≠ =en_GB=).
+
 ** [0.3.2] -- 2026-12-20
 
 *** Fixed

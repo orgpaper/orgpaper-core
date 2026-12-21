@@ -15,7 +15,7 @@ The crate has no I/O or GUI dependencies. Files on disk remain the source of tru
 - =ops= :: Text editing operations. Each operation takes text and returns the updated text together with the edits made. Used by both the file service and editor buffer.
 - =table= :: Table alignment using orgcst, row and column operations, and a safe =#+TBLFM:= formula DSL. Elisp and Calc expressions are not supported.
 - =capture= :: Capture template expansion, including =%?=, =%U=, =%i=, =%a=, =%<fmt>=, and prompts. Supports insertion under a headline or at the end of a file.
-- =spell= :: Spellcheck tokenization for Latin and Cyrillic text. Uses orgcst source ranges to skip Org syntax and other excluded content. Spell checking is provided through the =SpellChecker= trait.
+- =spell= :: Spellcheck tokenization (maximal letter runs in any script; mixed-script words stay whole) and pure language resolution (=LanguageId=, buffer/file/user-default priorities, static Local Variables parsing). Uses orgcst source ranges to skip Org syntax and excluded content. Spell checking is provided through the =SpellChecker= trait.
 - =link= :: Resolution of =file:=, =id:=, fuzzy, and URL links, as well as inline image detection. =elisp:= and =shell:= links are never executed.
 - =date= :: Date arithmetic without timezone handling.
 - =config= :: =CoreConfig= with TODO sequences, =org-log-done=, warning days, tag inheritance, tag alignment, and agenda settings.

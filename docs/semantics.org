@@ -133,12 +133,20 @@ Current state across core+app:
 
 * Spell checking (=spell.rs=)
 
-Tokenizes by Unicode script (Latin -> en, Cyrillic -> uk by default,
-apostrophes inside same-script runs don't split). Exclusion ranges
-are taken from the orgcst tree: src/example/comment block interiors,
-link ranges, timestamps, clock lines, =#+KEY:= lines, drawers.
-Checking itself is behind the =SpellChecker= trait (hunspell lives
-in the service). Not Org semantics per se; listed here because the
+Tokenizes maximal letter runs in any script — script never picks
+the language, so mixed-script words are checked whole against the
+buffer's active dictionaries (apostrophes between letters don't
+split). Which languages apply is resolved purely in core
+(=LanguageId=, =resolve_requested=, =resolve_against_available=):
+buffer override > file settings (=#+SPELL_LANGUAGES:= >
+=jinx-languages= > =ispell-local-dictionary= > =#+LANGUAGE:=,
+Local Variables read as static text) > user defaults; bare codes
+match the single available dictionary of that language.
+Exclusion ranges are taken from the orgcst tree: src/example/
+comment block interiors, link ranges, timestamps, clock lines,
+=#+KEY:= lines, drawers, and =code= / =verbatim= markup.
+Checking itself is behind the =SpellChecker= trait (hunspell and
+the per-language personal dictionaries live in the service). Not Org semantics per se; listed here because the
 exclusions are only as complete as the modeled constructs - e.g.
 generic drawers are excluded, but property drawers are a separate
 node kind and are not in the exclusion list, so their

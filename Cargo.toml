@@ -8,7 +8,6 @@ repository = "https://github.com/orgpaper/orgpaper-core"
 
 [dependencies]
 orgcst = { git = "https://github.com/orgpaper/orgcst", tag = "v0.4.0" }
-unicode-script = "0.5"
 unicode-width = "0.2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 serde = { version = "1", features = ["derive"] }
