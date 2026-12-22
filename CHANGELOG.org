@@ -1,129 +1,72 @@
 #+title: Changelog
 #+language: en
+#+link: compare https://github.com/orgpaper/orgpaper-core/compare/%s
+#+link: release https://github.com/orgpaper/orgpaper-core/releases/tag/%s
 
 * Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to this project are documented in this file. The format follows [[https://keepachangelog.com/en/1.1.0/][Keep a Changelog]] and the project uses [[https://semver.org/spec/v2.0.0.html][Semantic Versioning]].
 
-The format is based on [[https://keepachangelog.com/en/1.1.0/][Keep a Changelog]], and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Versioning]].
+The file is written in Org syntax, like the rest of the project documentation (=README.org=). Each release is a second-level heading of the form =** [[compare:v<x.y.z>...v<x.y.z>][<x.y.z>]] -- date=, with the version wrapped in a =compare:= link, and =Added=, =Changed= and =Fixed= subsections. Newest releases come first; unreleased changes sit under the =Unreleased= heading.
 
-This changelog is written in Org syntax, like the rest of the project's documentation (=README.org=); versions are marked as =** [x.y.z] -- date= headings instead of Markdown ones.
+** [[compare:v0.4.0...HEAD][Unreleased]]
 
-** [Unreleased]
-
-** [0.4.0] -- 2026-12-21
+** [[compare:v0.3.2...v0.4.0][0.4.0]] -- 2026-12-21
 
 *** Changed
 
-- Spellcheck tokenization no longer splits or routes words by
-  Unicode script: a token is a maximal letter run in any script
-  (mixed-script words like =pривіт= are checked whole), and
-  =SpellConfig= (=latin_lang= / =cyrillic_lang=) is replaced by
-  explicit buffer language lists. =code= and =verbatim= markup
-  are excluded from checking.
-- Language resolution is now a pure core function: buffer
-  override > file settings (=#+SPELL_LANGUAGES:= >
-  =jinx-languages= > =ispell-local-dictionary= > =#+LANGUAGE:=)
-  > user defaults, with bare-code (=uk=) and bare-dictionary
-  (=en_US= requested, =en= installed) matching against the
-  available dictionary stems. Local Variables are parsed as
-  static text only. =LanguageId= canonicalizes =uk-UA= to
-  =uk_UA= and keeps regions (=en_US= ≠ =en_GB=).
+- Spellcheck tokenization no longer splits or routes words by Unicode script. A token is now a maximal letter run in any script, so mixed-script words like =pривіт= are checked whole. =SpellConfig= (=latin_lang= / =cyrillic_lang=) is replaced by explicit buffer language lists, and =code= and =verbatim= markup are excluded from checking.
+- Language resolution is a pure core function now: buffer override first, then file settings (=#+SPELL_LANGUAGES:=, then =jinx-languages=, then =ispell-local-dictionary=, then =#+LANGUAGE:=), then user defaults. A bare code (=uk=) and a bare dictionary request (=en_US= requested, =en= installed) match against the available dictionary stems. Local Variables are parsed as static text. =LanguageId= canonicalizes =uk-UA= to =uk_UA= and keeps regions (=en_US= is distinct from =en_GB=).
 
-** [0.3.2] -- 2026-12-20
-
-*** Fixed
-- Replace the local =orgcst= path dependency with the Git dependency
-  pinned to =v0.4.0=. This allows Cargo to resolve =orgpaper-core= when
-  consumed as a Git dependency.
-
-** [0.3.1] -- 2026-12-20
+** [[compare:v0.3.1...v0.3.2][0.3.2]] -- 2026-12-20
 
 *** Fixed
 
-- Spellcheck no longer flags meta objects (footnote references
-  and definition labels, entities, macros, citations, targets,
-  export snippets, inline src/babel, LaTeX fragments/environments,
-  =#+call:= lines) or block marker lines (begin names/params and
-  the actual end-marker line, e.g. =#+end_customthing=,
-  =#+begin_export html=, dynamic block headers), which are
-  syntax/identifiers rather than prose.
-- Standalone coderef resolution strips the surrounding
-  parentheses from the label, so =[[(setup)]]= searches for
-  =(setup)= instead of =((setup))= and actually lands.
+- The local =orgcst= path dependency is replaced by the Git dependency pinned to =v0.4.0=. Cargo can now resolve =orgpaper-core= when it is consumed as a Git dependency.
 
-** [0.3.0] -- 2026-12-20
+** [[compare:v0.3.0...v0.3.1][0.3.1]] -- 2026-12-20
+
+*** Fixed
+
+- Spellcheck no longer flags meta objects or block marker lines, which are syntax and identifiers rather than prose. Meta objects: footnote references and definition labels, entities, macros, citations, targets, export snippets, inline src and babel, LaTeX fragments and environments, and =#+call:= lines. Block marker lines: begin names and params, and the actual end-marker line, for example =#+end_customthing=, =#+begin_export html=, or a dynamic block header.
+- Standalone coderef resolution strips the surrounding parentheses from the label, so =[[(setup)]]= searches for =(setup)= instead of =((setup))= and actually lands.
+
+** [[compare:v0.2.1...v0.3.0][0.3.0]] -- 2026-12-20
 
 *** Added
 
-- Links: =CUSTOM_ID= resolution (=find_custom_id= over the
-  heading's own property, =SearchOption::CustomId= for
-  =file::#id= searches) and standalone coderef resolution in the
-  current buffer. =#+LINK:= abbrev expansion at follow time
-  (=expand_link_abbrev= / =resolve_with_abbrevs=: =%s= verbatim,
-  =%h= percent-encoded, bare template appends the tag, =%(fn)=
-  forms refused — code is never executed). Angle-link raw text  (=<https://…>=) is classified correctly again (brackets
-  stripped in =classify_link_for=). =normalize_title= is public
-  for cross-file fuzzy matching, and =regexp_looks_like_regexp=
-  lets the app warn when a =::/regexp/= pattern is searched
-  literally (matching stays substring in v1 by design).
-- Capture: per-occurrence prompts (=PromptRequest= /
-  =PromptKind= with stable =prompt#N:label= keys; identical
-  labels are asked separately), =%\N= (ordinary prompts) and
-  =%\*N= (all prompts) back-references, specialized prompt
-  forms (=%^{prompt}X= for g/G/t/T/u/U/C/L and =%^{PROP}p=),
-  =%^{prompt|default|completions…}= split, =\%= literal
-  percent, =%i= line-prefix repetition, =%[file]= via
-  service-preloaded =ctx.files= (inserted verbatim, never
-  rescanned; missing preload errors the whole capture), and
-  link-at-point / kill-ring / clipboard contexts
-  (=%a %A %l %L=, a limited =%:keyword= set, =%c=, =%x=, =%^C=,
-  =%^L=) fed through =CaptureCtx=. Inserted values are never
-  rescanned for escapes.
-- Priorities: =cycle_priority= and =priority_range_values=
-  honor the document's =#+PRIORITIES:= range (numeric and
-  letter ranges, None slot, wrap-around; absent/malformed
-  declarations fall back to A..C/B) and =Priority::label=
-  renders bare chip labels.
+- Links: =CUSTOM_ID= resolution (=find_custom_id= over the heading's own property, and =SearchOption::CustomId= for =file::#id= searches) and standalone coderef resolution in the current buffer. =#+LINK:= abbrevs expand at follow time (=expand_link_abbrev= / =resolve_with_abbrevs=: =%s= verbatim, =%h= percent-encoded, a bare template appends the tag; =%(fn)= forms are refused, code is never executed). Angle-link raw text (=<https://…>=) is classified correctly again, with brackets stripped in =classify_link_for=. =normalize_title= is public for cross-file fuzzy matching, and =regexp_looks_like_regexp= lets the app warn when a =::/regexp/= pattern is searched literally (matching stays substring in v1 by design).
+- Capture: per-occurrence prompts (=PromptRequest= / =PromptKind= with stable =prompt#N:label= keys; identical labels are asked separately), =%\N= back-references for ordinary prompts and =%\*N= for all prompts, and the specialized prompt forms =%^{prompt}X= (g/G/t/T/u/U/C/L) and =%^{PROP}p=. The =%^{prompt|default|completions…}= form splits into default and completions, =\%= escapes a literal percent, =%i= repeats the line prefix, and =%[file]= arrives preloaded through =ctx.files= (inserted verbatim and never rescanned; a missing preload errors the whole capture). Link-at-point, kill-ring and clipboard contexts (=%a %A %l %L=, a limited =%:keyword= set, =%c=, =%x=, =%^C=, =%^L=) come through =CaptureCtx=. Inserted values are never rescanned for escapes.
+- Priorities: =cycle_priority= and =priority_range_values= honor the document's =#+PRIORITIES:= range (numeric and letter ranges, a None slot, and wrap-around; absent or malformed declarations fall back to A..C/B), and =Priority::label= renders bare chip labels.
 
 *** Changed
 
-- Image previews: described links (= [[file:img.png][caption]]=)
-  now preview (the editor shows the description as the caption);
-  =.avif= joins the image extension set.
+- Image previews: described links (= [[file:img.png][caption]]=) now preview, with the editor showing the description as the caption. =.avif= joins the image extension set.
 
 *** Fixed
 
-- Angle links (=<https://…>=) misclassified as fuzzy headings
-  named "<https://…>" and never opened.
+- Angle links (=<https://…>=) were misclassified as fuzzy headings named =<https://…>= and never opened.
 
-** [0.2.1] -- 2026-12-19
-
-*** Fixed
-
-- Checkbox toggles at an item's start offset (what GUI checkbox
-  clicks pass) hit that item instead of a shorter previous sibling
-  whose range ends at the same offset: =smallest_item_at= now
-  picks by greatest start, then innermost length.
-
-** [0.2.0] -- 2026-12-18
+** [[compare:v0.2.0...v0.2.1][0.2.1]] -- 2026-12-19
 
 *** Fixed
 
-- Inline image previews (=image_preview_path=) are only returned for
-  files that exist on disk, so missing or non-image targets render
-  as plain Org links instead of empty placeholders.
+- Checkbox toggles at an item's start offset (the offsets GUI checkbox clicks pass) now hit that item instead of a shorter previous sibling whose range ends at the same offset. =smallest_item_at= picks by greatest start first, then by innermost length.
 
-** [0.1.0] -- 2026-12-18
+** [[compare:v0.1.0...v0.2.0][0.2.0]] -- 2026-12-18
+
+*** Fixed
+
+- Inline image previews (=image_preview_path=) are returned only for files that exist on disk, so missing or non-image targets render as plain Org links instead of empty placeholders.
+
+** [[release:v0.1.0][0.1.0]] -- 2026-12-18
 
 *** Added
 
-- Initial release of =orgpaper-core=: the pure domain core behind Org
-  Paper, with no I/O or GUI dependencies.
-- Org entry model and extraction over the lossless =orgcst= parser
-  (=Entry=, =TimestampData=, =Priority=, =EntryRef= identity across reparses).
+- Initial release of =orgpaper-core=: the pure domain core behind Org Paper, with no I/O or GUI dependencies.
+- Org entry model and extraction over the lossless =orgcst= parser (=Entry=, =TimestampData=, =Priority=, and =EntryRef= identity across reparses).
 - Agenda queries as pure functions over extracted entries, with bounded repeater occurrence generation.
-- Structural editing operations returning updated text with line-level edits: TODO state changes with =org-log-done= handling, priorities, tags, properties, planning lines, statistics cookies, clocks, and subtree archiving.
-- Table alignment, structural row/column operations, and the safe =#+TBLFM:= formula DSL (Elisp/Calc formulas are rejected, never executed).
+- Structural editing operations that return updated text with line-level edits: TODO state changes with =org-log-done= handling, priorities, tags, properties, planning lines, statistics cookies, clocks, and subtree archiving.
+- Table alignment, structural row and column operations, and the safe =#+TBLFM:= formula DSL. Elisp and Calc formulas are rejected and never executed.
 - Capture template expansion (=%?=, =%U=, =%i=, =%a=, =%<fmt>=, and prompts) with insertion under a headline or at the end of a file.
-- Link resolution (=file:=, =id:=, fuzzy, and URL links; =elisp:=/=shell:= links are never executed) and spellcheck tokenization for Latin and Cyrillic text.
+- Link resolution for =file:=, =id:=, fuzzy, and URL links; =elisp:= and =shell:= links are never executed. Spellcheck tokenization for Latin and Cyrillic text.
