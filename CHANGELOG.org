@@ -11,6 +11,18 @@ The file is written in Org syntax, like the rest of the project documentation (=
 
 ** [[compare:v0.4.0...HEAD][Unreleased]]
 
+*** Added
+
+- Agenda: =Span{start, days}= replaces =Week= (day/week/fortnight/month/year via =AgendaSpan=), =Search= and =Upcoming= views, an optional =AgendaMatcher= argument that filters entries before occurrence generation, and =stuck_projects=.
+- =AgendaMatcher= (=src/matcher.rs=) compiles Emacs matching expressions: OR of AND clauses, signed tags against inherited =tags_all=, tag/title/property regexps, property comparisons with starred operators, special properties (=TODO=, =PRIORITY=, =LEVEL=, =EFFORT= by duration, =SCHEDULED=, =DEADLINE=), and the legacy =/TODOEXPR= suffix.
+- Emacs-regexp translation (=src/regexp.rs=) to the linear-time =regex= crate in ASCII mode. Unsupported constructs (backreferences, word-edge anchors) report an error and callers fall back to a literal search with a warning. =[[file::/regexp/]]= resolution now matches for real.
+- Model: =Entry.properties_inherited= (ancestors, file drawer and =#+PROPERTY:= defaults, joined as Org reads them) and =Entry.doc_priority_default= (the document's =#+PRIORITIES:= default, now winning over the configured default for cookie-less entries). =effective_property=, =effective_effort=.
+- Operations: state-change notes ( =todo_note_requirement=, =set_todo_with_note= writing canonical =- State … [stamp] \\= LOGBOOK lines, =state_log_lines= parser), =clock_cancel=, =kill_entry=, =shift_planning=, =add_note=, =has_running_clock=, exclusive =#+TAGS:= group enforcement in =set_tags=, and =TodoSequenceCfg.keywords= round-tripping through =sequences_from_orgcst=.
+
+*** Changed
+
+- The link =::/regexp/= search is a real regexp match now (Emacs syntax, translated); see above. The documented "no regex engine by design" limit is removed.
+
 ** [[compare:v0.3.2...v0.4.0][0.4.0]] -- 2026-12-21
 
 *** Changed

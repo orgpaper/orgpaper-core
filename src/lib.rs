@@ -11,11 +11,13 @@ pub mod capture;
 pub mod config;
 pub mod date;
 pub mod link;
+pub mod matcher;
 pub mod model;
 pub mod ops;
+pub mod regexp;
 pub mod spell;
 pub mod table;
 
-pub use config::{CoreConfig, LogDone, TodoSequenceCfg};
+pub use config::{AgendaSpan, CoreConfig, LogDone, TodoSequenceCfg};
 pub use date::{Date, DateTime, Unit};
 pub use model::{Entry, EntryRef, Priority, TimestampData};

@@ -304,6 +304,69 @@ fn planning_patch(
     }
 }
 
+/// Which note a TODO transition needs before it is applied, per
+/// Manual 5.3.2: a keyword's `@` enter mark, a `@` leave mark when
+/// the target records nothing on enter, or `org-log-done = note`
+/// when entering a done state. UI layers prompt for the note first
+/// (the operations themselves stay text-pure).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteRequirement {
+    Enter,
+    Leave,
+    LogDone,
+}
+
+/// The settings (enter/leave log marks) of `kw` in `seqs`.
+fn log_settings(
+    seqs: &[orgcst::TodoSequence],
+    kw: Option<&str>,
+) -> Option<(Option<orgcst::TodoLog>, Option<orgcst::TodoLog>)> {
+    let kw = kw?;
+    for seq in seqs {
+        for (name, st) in seq.keywords().iter().zip(seq.settings()) {
+            if name == kw {
+                return Some((st.enter, st.leave));
+            }
+        }
+    }
+    None
+}
+
+/// Whether changing the entry at `start` from its current keyword to
+/// `new_state` requires a state-change note (see `NoteRequirement`).
+pub fn todo_note_requirement(
+    text: &str,
+    file: &Path,
+    cfg: &CoreConfig,
+    start: usize,
+    new_state: Option<&str>,
+) -> Option<NoteRequirement> {
+    let doc = parse(text, cfg);
+    let entry = entry_at(&doc, file, cfg, start).ok()?;
+    let old = entry.todo.as_deref();
+    if old == new_state {
+        return None;
+    }
+    let seqs = doc.config().todo_sequences();
+    let new_enter = log_settings(&seqs, new_state).and_then(|(e, _)| e);
+    // A state-change note takes precedence over the closing note:
+    // never two prompts (Manual 5.3.2 fn 46).
+    if new_enter == Some(orgcst::TodoLog::Note) {
+        return Some(NoteRequirement::Enter);
+    }
+    let new_is_done = new_state
+        .map(|kw| doc.config().todo_kind(kw) == Some(TodoKind::Done))
+        .unwrap_or(false);
+    if new_is_done && !entry.is_done && cfg.org_log_done == LogDone::Note {
+        return Some(NoteRequirement::LogDone);
+    }
+    let old_leave = log_settings(&seqs, old).and_then(|(_, l)| l);
+    if old_leave == Some(orgcst::TodoLog::Note) && new_enter.is_none() {
+        return Some(NoteRequirement::Leave);
+    }
+    None
+}
+
 /// Set (or clear, with `None`) an entry's TODO state, with full Org
 /// semantics: repeater flip, CLOSED maintenance, clock-out on change.
 pub fn set_todo(
@@ -312,6 +375,24 @@ pub fn set_todo(
     cfg: &CoreConfig,
     start: usize,
     new_state: Option<&str>,
+    now: Now,
+) -> Result<Edited, OpError> {
+    set_todo_with_note(text, file, cfg, start, new_state, None, now)
+}
+
+/// Like [`set_todo`], plus the state-change note text (already
+/// collected by the UI when [`todo_note_requirement`] fired).
+/// Writes the canonical `- State "NEW" from "OLD" [stamp] \` line
+/// into the entry's LOGBOOK (creating it unless `log_into_drawer`
+/// is off) whenever a note is supplied, the keywords carry
+/// `!`/`@` log marks, or `log_state_time` is on.
+pub fn set_todo_with_note(
+    text: &str,
+    file: &Path,
+    cfg: &CoreConfig,
+    start: usize,
+    new_state: Option<&str>,
+    note: Option<&str>,
     now: Now,
 ) -> Result<Edited, OpError> {
     let original = text.to_string();
@@ -387,6 +468,7 @@ pub fn set_todo(
                 patch: Box::new(patch),
             },
         )?;
+        let target_for_log = target.clone();
         let tref = task_ref(&parse(&cur, cfg), start)?;
         cur = apply_op(
             &cur,
@@ -401,7 +483,26 @@ pub fn set_todo(
         }
         // The flip back to an active state changes done counts too.
         let refreshed = update_statistics_cookies(&cur, cfg)?;
-        return Ok(Edited::from_texts(&original, refreshed.text));
+        let mut final_text = refreshed.text;
+        if note.is_some() || cfg.log_state_time {
+            let width = seq
+                .all_keywords()
+                .iter()
+                .map(|k| k.chars().count())
+                .max()
+                .unwrap_or(0);
+            final_text = insert_state_log(
+                &final_text,
+                cfg,
+                start,
+                old_state.as_deref(),
+                Some(&target_for_log),
+                now,
+                note,
+                width,
+            );
+        }
+        return Ok(Edited::from_texts(&original, final_text));
     }
 
     // Normal transition: maintain CLOSED, then set the keyword.
@@ -411,8 +512,9 @@ pub fn set_todo(
         closed: SlotPatch::Keep,
     };
     if new_is_done && !old_is_done {
-        // `note` behaves like `time` until the state-change note prompt
-        // is wired into the UI.
+        // `note` writes CLOSED here exactly like `time`; the note
+        // text itself is recorded by the LOGBOOK state line below
+        // (collected by the UI via `todo_note_requirement`).
         if matches!(cfg.org_log_done, LogDone::Time | LogDone::Note) {
             patch.closed = SlotPatch::Set(now.inactive_data().to_input());
         }
@@ -442,7 +544,153 @@ pub fn set_todo(
     // Any transition to/from a done state (incl. intermediate states
     // that are neither) refreshes statistics cookies in the buffer.
     let refreshed = update_statistics_cookies(&cur, cfg)?;
-    Ok(Edited::from_texts(&original, refreshed.text))
+    let mut final_text = refreshed.text;
+    // State-change logging: a LOGBOOK line when a note was supplied,
+    // the keywords carry `!`/`@` marks, or `log_state_time` is on.
+    let seqs = doc2.config().todo_sequences();
+    let new_enter = log_settings(&seqs, new_state).and_then(|(e, _)| e);
+    let old_leave = log_settings(&seqs, old_state.as_deref()).and_then(|(_, l)| l);
+    let need_log = note.is_some()
+        || cfg.log_state_time
+        || new_enter.is_some()
+        || (old_leave.is_some() && new_enter.is_none());
+    if need_log {
+        let width = seqs
+            .iter()
+            .flat_map(|s| s.keywords().iter())
+            .map(|k| k.chars().count())
+            .max()
+            .unwrap_or(0);
+        final_text = insert_state_log(
+            &final_text,
+            cfg,
+            start,
+            old_state.as_deref(),
+            new_state,
+            now,
+            note,
+            width,
+        );
+    }
+    Ok(Edited::from_texts(&original, final_text))
+}
+
+/// Insert `- State "NEW" from "OLD" [stamp] \` (plus indented note
+/// lines) as the newest LOGBOOK item of the entry at `start`,
+/// creating the drawer after planning/properties when absent
+/// (plain list placement when `log_into_drawer` is off). Keyword
+/// names are padded to `width` so the stamps align, as
+/// `org-add-log-setup` writes them.
+fn insert_state_log(
+    text: &str,
+    cfg: &CoreConfig,
+    start: usize,
+    old: Option<&str>,
+    new: Option<&str>,
+    now: Now,
+    note: Option<&str>,
+    width: usize,
+) -> String {
+    let new_s = new.unwrap_or("");
+    let old_s = old.unwrap_or("");
+    let pad = |s: &str| " ".repeat(width.saturating_sub(s.chars().count()) + 1);
+    let mut block = format!(
+        "- State \"{new_s}\"{pad_new} from \"{old_s}\"{pad_old} {} \\\n",
+        now.stamp(false),
+        pad_new = pad(new_s),
+        pad_old = pad(old_s),
+    );
+    if let Some(note) = note {
+        for line in note.lines() {
+            block.push_str("  ");
+            block.push_str(line.trim_end());
+            block.push('\n');
+        }
+    }
+
+    insert_log_block(text, cfg, start, &block)
+}
+
+/// Insert a pre-built LOGBOOK block as the newest item(s) of the
+/// entry at `start`, creating the drawer when absent (see
+/// `insert_state_log` for placement rules).
+fn insert_log_block(text: &str, cfg: &CoreConfig, start: usize, block: &str) -> String {
+    // Scan the entry's own section (until the first child heading or
+    // body line) for the LOGBOOK drawer and for where a new drawer
+    // belongs: after the planning line and a PROPERTIES drawer.
+    let heading_end = text[start..]
+        .find('\n')
+        .map(|i| start + i + 1)
+        .unwrap_or(text.len());
+    let mut pos = heading_end;
+    let mut insert_at = heading_end;
+    let mut in_properties = false;
+    let mut logbook_at: Option<usize> = None;
+    while pos < text.len() {
+        let line_end = text[pos..]
+            .find('\n')
+            .map(|i| pos + i + 1)
+            .unwrap_or(text.len());
+        let line = text[pos..line_end].trim_end_matches(['\n', '\r']);
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('*') {
+            break;
+        }
+        if in_properties {
+            if trimmed.eq_ignore_ascii_case(":END:") {
+                in_properties = false;
+                insert_at = line_end;
+            }
+            pos = line_end;
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case(":PROPERTIES:") {
+            in_properties = true;
+            pos = line_end;
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case(":LOGBOOK:") {
+            logbook_at = Some(line_end);
+            break;
+        }
+        if trimmed.starts_with("SCHEDULED:")
+            || trimmed.starts_with("DEADLINE:")
+            || trimmed.starts_with("CLOSED:")
+        {
+            insert_at = line_end;
+            pos = line_end;
+            continue;
+        }
+        if trimmed.starts_with(':') && trimmed.ends_with(':') {
+            // Another drawer: a LOGBOOK could still follow drawers
+            // in principle; keep scanning past it.
+            pos = line_end;
+            continue;
+        }
+        if trimmed.is_empty() {
+            pos = line_end;
+            continue;
+        }
+        break;
+    }
+
+    let mut out = String::with_capacity(text.len() + block.len() + 24);
+    if let Some(at) = logbook_at {
+        out.push_str(&text[..at]);
+        out.push_str(&block);
+        out.push_str(&text[at..]);
+    } else if cfg.log_into_drawer {
+        out.push_str(&text[..insert_at]);
+        out.push_str(":LOGBOOK:\n");
+        out.push_str(&block);
+        out.push_str(":END:\n");
+        out.push_str(&text[insert_at..]);
+    } else {
+        out.push_str(&text[..insert_at]);
+        out.push_str(&block);
+        out.push_str(&text[insert_at..]);
+    }
+    out
 }
 
 /// Cycle to the next TODO state in the entry's sequence (last wraps to
@@ -569,6 +817,41 @@ pub fn set_tags(
     start: usize,
     tags: &[String],
 ) -> Result<Edited, OpError> {
+    // Exclusive `#+TAGS:` groups (`{ work }`): a heading carries at
+    // most one member. When the new set names several members of
+    // one group, the last one wins (the most recently added).
+    let doc = parse(text, cfg);
+    let mut adjusted: Vec<String> = tags.to_vec();
+    if let Some(declared) = doc.declared_tags() {
+        for decl in declared.entries() {
+            let orgcst::TagDeclaration::Group(g) = decl else {
+                continue;
+            };
+            if g.kind() != orgcst::TagGroupKind::Exclusive {
+                continue;
+            }
+            let members: Vec<String> = g.members().iter().map(|t| t.name().to_string()).collect();
+            let hits: Vec<usize> = adjusted
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| {
+                    let t = t.trim_start_matches('@');
+                    members.iter().any(|m| m.eq_ignore_ascii_case(t))
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if hits.len() > 1 {
+                let keep = *hits.last().unwrap();
+                adjusted = adjusted
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| !hits.contains(i) || *i == keep)
+                    .map(|(_, t)| t)
+                    .collect();
+            }
+        }
+    }
+    let tags: &[String] = &adjusted;
     let tref = task_ref(&parse(text, cfg), start)?;
     let mut new = apply_op(
         text,
@@ -655,6 +938,67 @@ pub fn set_planning(
             patch: Box::new(patch),
         },
     )?;
+    Ok(Edited::from_texts(text, new))
+}
+
+/// Which planning slot `shift_planning` moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanningSlot {
+    Scheduled,
+    Deadline,
+}
+
+/// Move one planning timestamp by `delta_days`, preserving its
+/// repeater/delay/time (agenda `S-LEFT`/`S-RIGHT`). No timestamp in
+/// the slot leaves the text unchanged.
+pub fn shift_planning(
+    text: &str,
+    file: &Path,
+    cfg: &CoreConfig,
+    start: usize,
+    slot: PlanningSlot,
+    delta_days: i64,
+) -> Result<Edited, OpError> {
+    let doc = parse(text, cfg);
+    let entry = entry_at(&doc, file, cfg, start)?;
+    let ts = match slot {
+        PlanningSlot::Scheduled => entry.scheduled.clone(),
+        PlanningSlot::Deadline => entry.deadline.clone(),
+    };
+    let Some(ts) = ts else {
+        return Ok(Edited::unchanged(text.to_string()));
+    };
+    let Some(base) = ts.date_parsed() else {
+        return Ok(Edited::unchanged(text.to_string()));
+    };
+    let moved = SlotPatch::Set(ts.with_date(base.add_days(delta_days)));
+    let (sched, dead, closed) = match slot {
+        PlanningSlot::Scheduled => (moved, SlotPatch::Keep, SlotPatch::Keep),
+        PlanningSlot::Deadline => (SlotPatch::Keep, moved, SlotPatch::Keep),
+    };
+    set_planning(text, cfg, start, sched, dead, closed)
+}
+
+/// Append a free-form note to the entry's LOGBOOK (agenda/app `z`,
+/// Emacs `org-agenda-add-note`): indented lines as the newest item,
+/// drawer created when absent.
+pub fn add_note(
+    text: &str,
+    cfg: &CoreConfig,
+    start: usize,
+    note: &str,
+    _now: Now,
+) -> Result<Edited, OpError> {
+    let mut block = String::new();
+    for line in note.lines() {
+        block.push_str("  ");
+        block.push_str(line.trim_end());
+        block.push('\n');
+    }
+    if block.is_empty() {
+        return Ok(Edited::unchanged(text.to_string()));
+    }
+    let new = insert_log_block(text, cfg, start, &block);
     Ok(Edited::from_texts(text, new))
 }
 
@@ -1067,6 +1411,70 @@ pub fn clock_out(text: &str, cfg: &CoreConfig, start: usize, now: Now) -> Result
     Ok(Edited::from_texts(text, new))
 }
 
+/// Whether the entry at `start` carries a running (unclosed) CLOCK
+/// in its own section — the availability predicate for the agenda
+/// Clock in/out actions and context-menu items.
+pub fn has_running_clock(text: &str, cfg: &CoreConfig, start: usize) -> bool {
+    let doc = parse(text, cfg);
+    let Some(task) = task_at(&doc, start) else {
+        return false;
+    };
+    let end = u32::from(task.entry_range().end()) as usize;
+    running_clock_range(&doc, Some((start, end))).is_some()
+}
+
+/// Cancel the entry's running clock: delete the unclosed `CLOCK:`
+/// line entirely (Emacs `org-agenda-clock-cancel`), leaving no
+/// duration behind.
+pub fn clock_cancel(text: &str, cfg: &CoreConfig, start: usize) -> Result<Edited, OpError> {
+    let original = text.to_string();
+    let doc = parse(text, cfg);
+    let Some(task) = task_at(&doc, start) else {
+        return Ok(Edited::unchanged(original));
+    };
+    let end = u32::from(task.entry_range().end()) as usize;
+    let Some((s, e, _)) = running_clock_range(&doc, Some((start, end))) else {
+        return Ok(Edited::unchanged(original));
+    };
+    let line_start = text[..s.min(text.len())]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let line_end = text[e.min(text.len())..]
+        .find('\n')
+        .map(|i| e + i + 1)
+        .unwrap_or(text.len());
+    let mut new = String::with_capacity(text.len());
+    new.push_str(&text[..line_start]);
+    new.push_str(&text[line_end..]);
+    Ok(Edited::from_texts(&original, new))
+}
+
+/// Delete the entry at `start` with its whole subtree (Emacs
+/// `org-agenda-kill`). Parent statistics cookies are refreshed when
+/// possible.
+pub fn kill_entry(
+    text: &str,
+    file: &Path,
+    cfg: &CoreConfig,
+    start: usize,
+) -> Result<Edited, OpError> {
+    let _ = file;
+    let original = text.to_string();
+    let tref = task_ref(&parse(text, cfg), start)?;
+    let new = apply_op(
+        text,
+        cfg,
+        &Operation::DeleteSubtree {
+            target: NodeRef::of(&tref),
+        },
+    )?;
+    let refreshed = update_statistics_cookies(&new, cfg)
+        .map(|e| e.text)
+        .unwrap_or(new);
+    Ok(Edited::from_texts(&original, refreshed))
+}
+
 fn running_clock_range(
     doc: &Document,
     within: Option<(usize, usize)>,
@@ -1261,6 +1669,97 @@ pub fn relevel_text(text: &str, cfg: &CoreConfig, level: usize) -> Result<String
 /// Headings of a subtree (titles), for menu building.
 pub fn subtree_titles(_text: &str) -> HashSet<String> {
     HashSet::new()
+}
+
+/// One `- State "NEW" from "OLD" [stamp] \` LOGBOOK line and its
+/// optional indented note, parsed back for log views. The model
+/// deliberately does not carry LOGBOOK contents on `Entry`; this is
+/// a cheap side-scan over a byte range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateLogLine {
+    /// Byte offset of the `- State` line in the scanned text.
+    pub start: usize,
+    pub from: String,
+    pub to: String,
+    /// The bracketed stamp contents, e.g. `2026-12-23 Thu 12:00`.
+    pub stamp: String,
+    pub note: Option<String>,
+}
+
+/// Parse state-change lines in `text[range]` (an entry subtree).
+pub fn state_log_lines(text: &str, range: std::ops::Range<usize>) -> Vec<StateLogLine> {
+    let mut out = Vec::new();
+    let end = range.end.min(text.len());
+    let mut pos = range.start.min(end);
+    while pos < end {
+        let line_end = text[pos..end]
+            .find('\n')
+            .map(|i| pos + i + 1)
+            .unwrap_or(end);
+        let line = text[pos..line_end].trim_end_matches(['\n', '\r']);
+        if let Some(rest) = line.trim_start().strip_prefix("- State ") {
+            if let Some((from, to, stamp)) = parse_state_line(rest) {
+                // Following lines indented by at least two spaces
+                // (and not a new list item) form the note.
+                let mut note_lines: Vec<String> = Vec::new();
+                let mut npos = line_end;
+                while npos < end {
+                    let nend = text[npos..end]
+                        .find('\n')
+                        .map(|i| npos + i + 1)
+                        .unwrap_or(end);
+                    let nline = &text[npos..nend];
+                    let ntrim = nline.trim_end_matches(['\n', '\r']);
+                    if ntrim.starts_with("  ") && !ntrim.trim_start().starts_with("- ") {
+                        note_lines.push(ntrim.trim_start().to_string());
+                        npos = nend;
+                    } else {
+                        break;
+                    }
+                }
+                out.push(StateLogLine {
+                    start: pos,
+                    from,
+                    to,
+                    stamp,
+                    note: if note_lines.is_empty() {
+                        None
+                    } else {
+                        Some(note_lines.join("\n"))
+                    },
+                });
+                pos = if note_lines.is_empty() {
+                    line_end
+                } else {
+                    // Skip the note lines consumed above.
+                    let mut p = line_end;
+                    for _ in 0..note_lines.len() {
+                        p = text[p..end].find('\n').map(|i| p + i + 1).unwrap_or(end);
+                    }
+                    p
+                };
+                continue;
+            }
+        }
+        pos = line_end;
+    }
+    out
+}
+
+fn parse_state_line(rest: &str) -> Option<(String, String, String)> {
+    // `"NEW" ... from "OLD" ... [stamp]`
+    let q1 = rest.find('"')?;
+    let q2 = rest[q1 + 1..].find('"')? + q1 + 1;
+    let to = rest[q1 + 1..q2].to_string();
+    let after = &rest[q2 + 1..];
+    let from_marker = after.find("from \"")?;
+    let fstart = q2 + 1 + from_marker + 6;
+    let q3 = rest[fstart..].find('"')? + fstart;
+    let from = rest[fstart..q3].to_string();
+    let b1 = rest[q3..].find('[')? + q3;
+    let b2 = rest[b1..].find(']')? + b1;
+    let stamp = rest[b1 + 1..b2].to_string();
+    Some((from, to, stamp))
 }
 
 #[cfg(test)]
@@ -1527,5 +2026,114 @@ mod tests {
         let c = out.text.find("partial leaf").unwrap();
         let out = toggle_checkbox_partial(&out.text, &cfg, c).unwrap();
         assert!(out.text.contains("- [ ] partial leaf"), "{}", out.text);
+    }
+
+    fn now2() -> Now {
+        Now {
+            date: crate::date::Date::new(2026, 12, 23).unwrap(),
+            time: (12, 0),
+        }
+    }
+
+    #[test]
+    fn state_note_logging_and_requirement() {
+        let mut cfg = CoreConfig::default();
+        cfg.todo = vec![crate::config::TodoSequenceCfg {
+            active: vec!["TODO".into(), "WAIT".into()],
+            done: vec!["DONE".into(), "CANCELED".into()],
+            interpretation: crate::config::Interpretation::Sequence,
+            keywords: vec![
+                crate::config::TodoKeywordCfg::new("TODO"),
+                crate::config::TodoKeywordCfg {
+                    name: "WAIT".into(),
+                    key: Some('w'),
+                    enter: Some(crate::config::LogMark::Time),
+                    leave: Some(crate::config::LogMark::Note),
+                },
+                crate::config::TodoKeywordCfg::new("DONE"),
+                crate::config::TodoKeywordCfg {
+                    name: "CANCELED".into(),
+                    key: Some('c'),
+                    enter: Some(crate::config::LogMark::Note),
+                    leave: None,
+                },
+            ],
+        }];
+        let src = "* WAIT Task\n";
+        // Entering CANCELED(@) needs a note; leaving WAIT into TODO
+        // needs one too (leave=@, target records nothing on enter).
+        assert_eq!(
+            todo_note_requirement(src, Path::new("x.org"), &cfg, 0, Some("CANCELED")),
+            Some(NoteRequirement::Enter)
+        );
+        assert_eq!(
+            todo_note_requirement(src, Path::new("x.org"), &cfg, 0, Some("TODO")),
+            Some(NoteRequirement::Leave)
+        );
+        let out = set_todo_with_note(
+            src,
+            Path::new("x.org"),
+            &cfg,
+            0,
+            Some("CANCELED"),
+            Some("no longer needed"),
+            now2(),
+        )
+        .unwrap();
+        assert!(out.text.contains(":LOGBOOK:"), "{}", out.text);
+        assert!(
+            out.text.contains("- State \"CANCELED\"") && out.text.contains("from \"WAIT\""),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("no longer needed"), "{}", out.text);
+        assert!(out.text.contains("[2026-12-23 Wed 12:00]"), "{}", out.text);
+        let lines = state_log_lines(&out.text, 0..out.text.len());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].from, "WAIT");
+        assert_eq!(lines[0].to, "CANCELED");
+        assert_eq!(lines[0].note.as_deref(), Some("no longer needed"));
+        // A second identical transition is unchanged (no duplicate).
+        let start2 = out.text.find("* CANCELED").unwrap();
+        let again = set_todo_with_note(
+            &out.text,
+            Path::new("x.org"),
+            &cfg,
+            start2,
+            Some("CANCELED"),
+            Some("again"),
+            now2(),
+        )
+        .unwrap();
+        assert_eq!(again.text, out.text);
+    }
+
+    #[test]
+    fn kill_and_clock_cancel_and_exclusive_tags() {
+        let cfg = CoreConfig::default();
+        let src = "* TODO Keep\n* TODO Drop\n** Child\n* TODO End\n";
+        let drop_at = src.find("* TODO Drop").unwrap();
+        let out = kill_entry(src, Path::new("x.org"), &cfg, drop_at).unwrap();
+        assert!(!out.text.contains("Drop"), "{}", out.text);
+        assert!(out.text.contains("Keep") && out.text.contains("End"));
+
+        let src2 = "* TODO Task\n:LOGBOOK:\nCLOCK: [2026-12-23 Wed 10:00]\n:END:\n";
+        assert!(has_running_clock(src2, &cfg, 0));
+        let out2 = clock_cancel(src2, &cfg, 0).unwrap();
+        assert!(!out2.text.contains("CLOCK:"), "{}", out2.text);
+        assert!(!has_running_clock(&out2.text, &cfg, 0));
+
+        let src3 = "#+TAGS: { work home } office\n* TODO T :work:\n";
+        let out3 = set_tags(
+            src3,
+            &cfg,
+            src3.find("* TODO T").unwrap(),
+            &["home".into(), "office".into(), "work".into()],
+        )
+        .unwrap();
+        let line = out3.text.lines().last().unwrap();
+        assert!(line.contains(":home:") || line.contains(":work:"), "{line}");
+        assert!(!(line.contains("home") && line.contains("work")), "{line}");
+        assert!(line.contains("office"), "{line}");
     }
 }

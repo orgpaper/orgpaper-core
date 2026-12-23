@@ -141,6 +141,136 @@ impl Default for LogDone {
     }
 }
 
+/// Default agenda span (`org-agenda-span`): a named span or a day
+/// count. Serializes as the name (`"week"`) or a bare number (`14`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgendaSpan {
+    Day,
+    Week,
+    Fortnight,
+    Month,
+    Year,
+    /// Any number of days, anchored at the reference date.
+    Custom(u32),
+}
+
+impl Serialize for AgendaSpan {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        match self {
+            AgendaSpan::Custom(n) => ser.serialize_u32(*n),
+            other => ser.serialize_str(&other.name()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AgendaSpan {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = AgendaSpan;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("day, week, fortnight, month, year, or a day count")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v.to_ascii_lowercase().as_str() {
+                    "day" => Ok(AgendaSpan::Day),
+                    "week" => Ok(AgendaSpan::Week),
+                    "fortnight" => Ok(AgendaSpan::Fortnight),
+                    "month" => Ok(AgendaSpan::Month),
+                    "year" => Ok(AgendaSpan::Year),
+                    other => other
+                        .parse::<u32>()
+                        .map(AgendaSpan::Custom)
+                        .map_err(|_| E::custom(format!("unknown agenda span {v:?}"))),
+                }
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(AgendaSpan::Custom(v as u32))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                if v < 0 {
+                    Err(E::custom("agenda span day count must be positive"))
+                } else {
+                    Ok(AgendaSpan::Custom(v as u32))
+                }
+            }
+        }
+        de.deserialize_any(V)
+    }
+}
+
+impl Default for AgendaSpan {
+    fn default() -> Self {
+        AgendaSpan::Week
+    }
+}
+
+impl AgendaSpan {
+    /// Days in the span anchored at `anchor` (month/year lengths vary).
+    pub fn days(self, anchor: crate::date::Date) -> u32 {
+        match self {
+            AgendaSpan::Day => 1,
+            AgendaSpan::Week => 7,
+            AgendaSpan::Fortnight => 14,
+            AgendaSpan::Month => crate::date::days_in_month(anchor.year, anchor.month) as u32,
+            AgendaSpan::Year => {
+                let leap = crate::date::is_leap_year(anchor.year);
+                if leap { 366 } else { 365 }
+            }
+            AgendaSpan::Custom(n) => n.max(1),
+        }
+    }
+
+    /// Span start containing `date` (Emacs `org-agenda-start-on-weekday`
+    /// semantics: week-like spans start Monday, months on the 1st,
+    /// years on Jan 1; day/custom spans start at the date itself).
+    pub fn align(self, date: crate::date::Date) -> crate::date::Date {
+        use crate::date::Weekday;
+        match self {
+            AgendaSpan::Day | AgendaSpan::Custom(_) => date,
+            AgendaSpan::Week | AgendaSpan::Fortnight => {
+                let off = match date.weekday() {
+                    Weekday::Mon => 0,
+                    Weekday::Tue => 1,
+                    Weekday::Wed => 2,
+                    Weekday::Thu => 3,
+                    Weekday::Fri => 4,
+                    Weekday::Sat => 5,
+                    Weekday::Sun => 6,
+                };
+                date.add_days(-off)
+            }
+            AgendaSpan::Month => crate::date::Date {
+                year: date.year,
+                month: date.month,
+                day: 1,
+            },
+            AgendaSpan::Year => crate::date::Date {
+                year: date.year,
+                month: 1,
+                day: 1,
+            },
+        }
+    }
+
+    /// The span of the given kind anchored at `date`: `(start, days)`.
+    pub fn anchored(self, date: crate::date::Date) -> (crate::date::Date, u32) {
+        let start = self.align(date);
+        (start, self.days(start))
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            AgendaSpan::Day => "day".to_string(),
+            AgendaSpan::Week => "week".to_string(),
+            AgendaSpan::Fortnight => "fortnight".to_string(),
+            AgendaSpan::Month => "month".to_string(),
+            AgendaSpan::Year => "year".to_string(),
+            AgendaSpan::Custom(n) => n.to_string(),
+        }
+    }
+}
+
 /// How agenda treats future repeats (`org-agenda-show-future-repeats`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -182,6 +312,26 @@ pub struct CoreConfig {
     /// Deduplicate Today items per entry (Emacs: opt-in; Org Paper: on).
     #[serde(default = "default_true")]
     pub agenda_dedup: bool,
+    /// Default span lengths for calendar agenda views (`org-agenda-span`).
+    #[serde(default)]
+    pub agenda_span: AgendaSpan,
+    /// Record state-change notes in the LOGBOOK drawer
+    /// (`org-log-into-drawer`, Emacs default `t`).
+    #[serde(default = "default_true")]
+    pub log_into_drawer: bool,
+    /// Write a `- State …` LOGBOOK line on every TODO transition, with
+    /// or without per-keyword log marks. Off by default: without this,
+    /// only keywords with `!`/`@` marks (and `log_repeat` flips) log.
+    #[serde(default)]
+    pub log_state_time: bool,
+    /// Matcher expression selecting stuck-project candidates
+    /// (`org-stuck-projects` match part).
+    #[serde(default = "default_stuck_match")]
+    pub stuck_match: String,
+    /// A project is stuck when no descendant carries one of these
+    /// TODO keywords (`org-stuck-projects` next part).
+    #[serde(default = "default_stuck_next")]
+    pub stuck_next: Vec<String>,
     #[serde(default = "default_true")]
     pub tag_inheritance: bool,
     #[serde(default)]
@@ -216,6 +366,14 @@ fn default_priority() -> char {
     'B'
 }
 
+fn default_stuck_match() -> String {
+    "+LEVEL=1".to_string()
+}
+
+fn default_stuck_next() -> Vec<String> {
+    vec!["NEXT".to_string()]
+}
+
 fn default_warning_days() -> i64 {
     14
 }
@@ -232,6 +390,11 @@ impl Default for CoreConfig {
             deadline_warning_days: default_warning_days(),
             future_repeats: FutureRepeats::default(),
             agenda_dedup: true,
+            agenda_span: AgendaSpan::default(),
+            log_into_drawer: true,
+            log_state_time: false,
+            stuck_match: default_stuck_match(),
+            stuck_next: default_stuck_next(),
             tag_inheritance: true,
             tags_exclude_from_inheritance: Vec::new(),
             align_tags_column: Some(-77),
@@ -253,7 +416,8 @@ impl CoreConfig {
     }
 
     /// Convert orgcst todo sequences (effective, e.g. read back from a
-    /// parsed document) into plain config sequences.
+    /// parsed document) into plain config sequences, keeping the
+    /// per-keyword settings (fast key, enter/leave log marks).
     pub fn sequences_from_orgcst(seqs: &[TodoSequence]) -> Vec<TodoSequenceCfg> {
         seqs.iter()
             .map(|s| TodoSequenceCfg {
@@ -263,7 +427,23 @@ impl CoreConfig {
                     TodoInterpretation::Sequence => Interpretation::Sequence,
                     TodoInterpretation::Type => Interpretation::Type,
                 },
-                keywords: Vec::new(),
+                keywords: s
+                    .keywords()
+                    .iter()
+                    .zip(s.settings())
+                    .map(|(name, st)| TodoKeywordCfg {
+                        name: name.clone(),
+                        key: st.key,
+                        enter: st.enter.map(|m| match m {
+                            TodoLog::Time => LogMark::Time,
+                            TodoLog::Note => LogMark::Note,
+                        }),
+                        leave: st.leave.map(|m| match m {
+                            TodoLog::Time => LogMark::Time,
+                            TodoLog::Note => LogMark::Note,
+                        }),
+                    })
+                    .collect(),
             })
             .collect()
     }

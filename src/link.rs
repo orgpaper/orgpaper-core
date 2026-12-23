@@ -194,8 +194,11 @@ pub fn resolve_with_abbrevs(
 }
 
 /// Whether a `::/…/` pattern looks like it uses regexp syntax rather
-/// than plain text. Matching stays literal substring in v1; callers
-/// warn with the status line instead of silently doing something else.
+/// than plain text. Such patterns are translated from Emacs syntax
+/// and matched as real regexps where the translation supports them;
+/// unsupported constructs fall back to a literal substring search,
+/// and callers warn with the status line instead of silently doing
+/// something else.
 pub fn regexp_looks_like_regexp(pat: &str) -> bool {
     pat.bytes().any(|b| {
         matches!(
@@ -315,7 +318,7 @@ pub fn find_by_search(doc: &Document, search: &SearchOption) -> Option<usize> {
             }
             None
         }
-        SearchOption::Regexp(pat) => doc.source().find(pat.as_str()),
+        SearchOption::Regexp(pat) => crate::regexp::regexp_find(pat, doc.source()).map(|(s, _)| s),
         SearchOption::Coderef(label) => {
             let needle = format!("({label})");
             doc.source().find(&needle)

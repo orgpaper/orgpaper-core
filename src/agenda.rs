@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use crate::config::{CoreConfig, FutureRepeats};
 use crate::date::{Date, Unit};
+use crate::matcher::AgendaMatcher;
 use crate::model::{Entry, TimestampData};
 
 /// Iteration cap for occurrence generation (spec: 400).
@@ -23,6 +24,9 @@ pub enum AgendaKind {
     Todo,
     /// Plain active timestamp in the entry body (agenda event).
     Timestamp,
+    /// Flat match/search hit (tags view, search view): no driving
+    /// timestamp, the date is the reference `today`.
+    Search,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,9 +41,25 @@ pub struct AgendaItem {
 pub enum AgendaView {
     Today,
     All,
-    /// Seven days starting at `start` (agenda week view).
-    Week {
+    /// `days` days starting at `start`, day-grouped (the calendar
+    /// agenda: day = 1, week = 7, fortnight = 14, month/year = the
+    /// calendar lengths).
+    Span {
         start: Date,
+        days: u32,
+    },
+    /// Flat list of entries passing the matcher (tags/search views).
+    /// `todo_only` restricts to live TODO entries (Emacs `M` forms);
+    /// `show_done` keeps done entries.
+    Search {
+        todo_only: bool,
+        show_done: bool,
+    },
+    /// Flat list of the next scheduled/deadline occurrences in
+    /// `[today, today + days)` — upcoming deadlines without a day
+    /// grid.
+    Upcoming {
+        days: u32,
     },
 }
 
@@ -230,6 +250,7 @@ fn dedup(items: Vec<AgendaItem>) -> Vec<AgendaItem> {
         AgendaKind::Scheduled => 1,
         AgendaKind::Todo => 2,
         AgendaKind::Timestamp => 3,
+        AgendaKind::Search => 4,
     };
     let mut best: HashMap<(usize, i64), AgendaItem> = HashMap::new();
     for it in items {
@@ -267,15 +288,23 @@ fn kind_repeater_filter(ts: &TimestampData, cfg: &CoreConfig, occ: &[Date]) -> V
     }
 }
 
-/// Run an agenda view. `today` is the reference date (injected for tests).
+/// Run an agenda view. `today` is the reference date (injected for
+/// tests). The optional matcher filters **entries** before any
+/// occurrence generation, so day grouping, dedup and warnings all
+/// operate on the matched set (Emacs limits). `Today` ignores it in
+/// practice: callers pass `None` for modeline counts.
 pub fn agenda(
     entries: &[Entry],
     view: AgendaView,
     today: Date,
     cfg: &CoreConfig,
+    matcher: Option<&AgendaMatcher>,
 ) -> Vec<AgendaItem> {
     let mut items: Vec<AgendaItem> = Vec::new();
-    let live = |i: usize| !is_effectively_commented(entries, i);
+    let live = |i: usize| {
+        !is_effectively_commented(entries, i)
+            && matcher.map(|m| m.matches(entries, i, cfg)).unwrap_or(true)
+    };
 
     match view {
         AgendaView::Today => {
@@ -360,8 +389,8 @@ pub fn agenda(
             }
             sort_items(&mut items, entries, cfg);
         }
-        AgendaView::Week { start } => {
-            let end = start.add_days(6);
+        AgendaView::Span { start, days } => {
+            let end = start.add_days(days.saturating_sub(1) as i64);
             let warning = cfg.deadline_warning_days.max(0);
             for (i, e) in entries.iter().enumerate().filter(|(i, _)| live(*i)) {
                 // SCHEDULED occurrences in the week; overdue ones
@@ -438,6 +467,7 @@ pub fn agenda(
                     AgendaKind::Scheduled => 1,
                     AgendaKind::Timestamp => 2,
                     AgendaKind::Todo => 3,
+                    AgendaKind::Search => 4,
                 };
                 let mut best: HashMap<(usize, i64), AgendaItem> = HashMap::new();
                 for it in items {
@@ -466,7 +496,115 @@ pub fn agenda(
             }
             sort_items(&mut items, entries, cfg);
         }
+        AgendaView::Search {
+            todo_only,
+            show_done,
+        } => {
+            for (i, e) in entries.iter().enumerate().filter(|(i, _)| live(*i)) {
+                if e.is_done && !show_done {
+                    continue;
+                }
+                if todo_only && e.todo.is_none() {
+                    continue;
+                }
+                items.push(AgendaItem {
+                    entry: i,
+                    kind: AgendaKind::Search,
+                    date: today,
+                });
+            }
+            sort_items(&mut items, entries, cfg);
+        }
+        AgendaView::Upcoming { days } => {
+            let end = today.add_days(days.saturating_sub(1) as i64);
+            for (i, e) in entries.iter().enumerate().filter(|(i, _)| live(*i)) {
+                if e.is_done {
+                    continue;
+                }
+                if let Some(ts) = &e.scheduled {
+                    if let Some(d) = next_on_or_after(ts, today) {
+                        if d <= end {
+                            items.push(AgendaItem {
+                                entry: i,
+                                kind: AgendaKind::Scheduled,
+                                date: d,
+                            });
+                        }
+                    }
+                }
+                if let Some(ts) = &e.deadline {
+                    if let Some(d) = next_on_or_after(ts, today) {
+                        if d <= end {
+                            items.push(AgendaItem {
+                                entry: i,
+                                kind: AgendaKind::Deadline,
+                                date: d,
+                            });
+                        }
+                    }
+                }
+                for ts in &e.body_timestamps {
+                    if !ts.active {
+                        continue;
+                    }
+                    if let Some(d) = next_on_or_after(ts, today) {
+                        if d <= end {
+                            items.push(AgendaItem {
+                                entry: i,
+                                kind: AgendaKind::Timestamp,
+                                date: d,
+                            });
+                        }
+                    }
+                }
+            }
+            // One row per entry: the earliest upcoming occurrence.
+            items = dedup(items);
+            sort_items(&mut items, entries, cfg);
+        }
     }
+    items
+}
+
+/// Stuck projects (Emacs `org-agenda-list-stuck-projects`): live
+/// TODO entries passing `matcher` (the configured projects match)
+/// that have no planning of their own and no descendant carrying
+/// one of the configured next keywords.
+pub fn stuck_projects(
+    entries: &[Entry],
+    matcher: &AgendaMatcher,
+    today: Date,
+    cfg: &CoreConfig,
+) -> Vec<AgendaItem> {
+    let mut items = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        if is_effectively_commented(entries, i) || !matcher.matches(entries, i, cfg) {
+            continue;
+        }
+        if e.is_done || e.todo.is_none() || e.scheduled.is_some() || e.deadline.is_some() {
+            continue;
+        }
+        let has_next = entries.iter().any(|d| {
+            d.file == e.file
+                && d.level > e.level
+                && d.start > e.start
+                && d.start < e.subtree_end
+                && d.todo
+                    .as_deref()
+                    .map(|kw| {
+                        !d.is_done && cfg.stuck_next.iter().any(|n| n.eq_ignore_ascii_case(kw))
+                    })
+                    .unwrap_or(false)
+        });
+        if !has_next {
+            items.push(AgendaItem {
+                entry: i,
+                kind: AgendaKind::Todo,
+                date: today,
+            });
+        }
+    }
+    sort_items(&mut items, entries, cfg);
     items
 }
 
@@ -505,7 +643,7 @@ mod tests {
     #[test]
     fn today_view() {
         let (es, today, cfg) = setup();
-        let items = agenda(&es, AgendaView::Today, today, &cfg);
+        let items = agenda(&es, AgendaView::Today, today, &cfg, None);
         let ts = titles(&es, &items);
         for want in [
             "SchedToday",
@@ -543,7 +681,7 @@ mod tests {
     #[test]
     fn all_list() {
         let (es, today, cfg) = setup();
-        let all = agenda(&es, AgendaView::All, today, &cfg);
+        let all = agenda(&es, AgendaView::All, today, &cfg, None);
         let ts = titles(&es, &all);
         // Every live TODO entry, dated or not; DONE excluded.
         assert!(ts.contains(&"PlainTask"), "{ts:?}");
@@ -567,7 +705,16 @@ mod tests {
 * TODO Both\nSCHEDULED: <2026-12-17 Thu> DEADLINE: <2026-12-20 Sun>\n";
         let es = parse_entries(src, Path::new("a.org"), &cfg);
         let monday = Date::new(2026, 12, 14).unwrap();
-        let items = agenda(&es, AgendaView::Week { start: monday }, monday, &cfg);
+        let items = agenda(
+            &es,
+            AgendaView::Span {
+                start: monday,
+                days: 7,
+            },
+            monday,
+            &cfg,
+            None,
+        );
         let on = |title: &str, day: u8| {
             items.iter().any(|it| {
                 es[it.entry].title == title && it.date == Date::new(2026, 12, day).unwrap()
@@ -624,5 +771,65 @@ mod tests {
             latest_on_or_before(ts, today),
             Some(Date::new(2026, 12, 15).unwrap())
         );
+    }
+
+    #[test]
+    fn span14_and_matcher_and_search() {
+        let cfg = CoreConfig::default();
+        let src = "\
+* TODO WeekOne :work:\nSCHEDULED: <2026-12-14 Mon>\n\
+* TODO WeekThree :work:\nSCHEDULED: <2026-12-28 Mon>\n\
+* TODO Other :home:\nSCHEDULED: <2026-12-15 Tue>\n";
+        let es = parse_entries(src, Path::new("a.org"), &cfg);
+        let monday = Date::new(2026, 12, 14).unwrap();
+        let span14 = AgendaView::Span {
+            start: monday,
+            days: 14,
+        };
+        let items = agenda(&es, span14, monday, &cfg, None);
+        let ts = titles(&es, &items);
+        assert!(ts.contains(&"WeekOne"), "{ts:?}");
+        assert!(!ts.contains(&"WeekThree"), "{ts:?}");
+        // Matcher filters entries before grouping.
+        let m = AgendaMatcher::compile("+work").unwrap();
+        let items = agenda(&es, span14, monday, &cfg, Some(&m));
+        let ts = titles(&es, &items);
+        assert_eq!(ts, vec!["WeekOne"], "{ts:?}");
+        // Search view: flat, matcher-driven, kind Search.
+        let m = AgendaMatcher::compile("+work").unwrap();
+        let items = agenda(
+            &es,
+            AgendaView::Search {
+                todo_only: true,
+                show_done: false,
+            },
+            monday,
+            &cfg,
+            Some(&m),
+        );
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| i.kind == AgendaKind::Search));
+    }
+
+    #[test]
+    fn upcoming_and_stuck() {
+        let cfg = CoreConfig::default();
+        let src = "\
+* TODO Project stuck\n** TODO Sub task\n\
+* TODO Project moving\n** NEXT Do it\n\
+* TODO Project planned\nSCHEDULED: <2026-12-20 Sun>\n\
+* TODO Due soon\nDEADLINE: <2026-12-18 Fri>\n\
+* TODO Due far\nDEADLINE: <2027-02-01 Mon>\n";
+        let es = parse_entries(src, Path::new("a.org"), &cfg);
+        let today = Date::new(2026, 12, 15).unwrap();
+        let up = agenda(&es, AgendaView::Upcoming { days: 30 }, today, &cfg, None);
+        let ts = titles(&es, &up);
+        assert!(ts.contains(&"Due soon"), "{ts:?}");
+        assert!(ts.contains(&"Project planned"), "{ts:?}");
+        assert!(!ts.contains(&"Due far"), "{ts:?}");
+        let m = AgendaMatcher::compile("+LEVEL=1").unwrap();
+        let stuck = stuck_projects(&es, &m, today, &cfg);
+        let ts = titles(&es, &stuck);
+        assert_eq!(ts, vec!["Project stuck"], "{ts:?}");
     }
 }

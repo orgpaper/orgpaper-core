@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use orgcst::{
-    AstNode, DelayKind as OrgDelayKind, Document, Headline, PriorityAtom,
+    AstNode, DelayKind as OrgDelayKind, Document, Headline, PriorityAtom, PropertyOrigin,
     RepeaterKind as OrgRepeaterKind, RepeaterUnit as OrgUnit, TagOrigin, Task, TextRange, TextSize,
     Timestamp as OrgTimestamp, TimestampPoint, TimestampShape, TodoKind,
 };
@@ -418,16 +418,31 @@ pub struct Entry {
     /// planning, not child subtrees) — agenda body events.
     #[serde(default)]
     pub body_timestamps: Vec<TimestampData>,
+    /// The entry's own drawer properties, `KEY+` lines merged.
     pub properties: Vec<(String, String)>,
+    /// Effective values from ancestors, the file drawer and
+    /// `#+PROPERTY:` lines (`org-entry-get` with inheritance), kept
+    /// separate from `properties`: writing an inherited value back to
+    /// the file would duplicate it. Empty when nothing is inherited;
+    /// a key set outright on the entry itself does not appear here.
+    #[serde(default)]
+    pub properties_inherited: Vec<(String, String)>,
+    /// Default priority from the document's `#+PRIORITIES:` line, when
+    /// it declares a well-formed range. Sits between the entry's own
+    /// cookie and the configured default (`org-priority-default`).
+    #[serde(default)]
+    pub doc_priority_default: Option<Priority>,
     pub id: Option<String>,
     pub effort: Option<String>,
 }
 
 impl Entry {
-    /// Cookie, or the configured default priority (Emacs: a missing cookie
-    /// reads as `org-priority-default`, default `B`).
+    /// Cookie, else the document's declared default (`#+PRIORITIES:`),
+    /// else the configured default (Emacs: a missing cookie reads as
+    /// `org-priority-default`, default `B`).
     pub fn effective_priority(&self, cfg: &CoreConfig) -> Priority {
         self.priority
+            .or(self.doc_priority_default)
             .unwrap_or(Priority::Letter(cfg.priority_default))
     }
 
@@ -437,11 +452,32 @@ impl Entry {
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v.as_str())
     }
+
+    /// Local value, else the inherited one (ancestors, file drawer,
+    /// `#+PROPERTY:` defaults), as `org-entry-get` with inheritance
+    /// reads it. Local `KEY+` accumulation across levels is already
+    /// joined into the inherited value only when the local level does
+    /// not set the key outright.
+    pub fn effective_property(&self, key: &str) -> Option<&str> {
+        self.property(key).or_else(|| {
+            self.properties_inherited
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.as_str())
+        })
+    }
+
+    /// Local `Effort`, else inherited (ancestors or `Effort_ALL`).
+    pub fn effective_effort(&self) -> Option<&str> {
+        self.effort
+            .as_deref()
+            .or_else(|| self.effective_property("Effort"))
+    }
 }
 
 /// Extract every task (outline or inline task) from `doc` as owned entries.
 pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Entry> {
-    let mut out = Vec::new();
+    let mut pairs: Vec<(Task, Entry)> = Vec::new();
     for task in doc.tasks() {
         let facts = doc.entry_facts(&task);
         let todo = facts
@@ -511,7 +547,7 @@ pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Ent
         } else {
             Vec::new()
         };
-        out.push(Entry {
+        let entry = Entry {
             file: file.to_path_buf(),
             start: u32::from(star_line.start()) as usize,
             heading_end: u32::from(star_line.end()) as usize,
@@ -540,10 +576,68 @@ pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Ent
             id: prop("ID"),
             effort: prop("Effort"),
             properties,
-        });
+            properties_inherited: Vec::new(),
+            doc_priority_default: None,
+        };
+        pairs.push((task, entry));
         let _ = range; // entry_range above carries subtree bounds
     }
-    out
+
+    // Second pass: inherited properties and the document priority
+    // default. Candidate keys are every key written on any entry in
+    // the file plus the file-level keys (including `KEY_ALL` bases,
+    // whose values `property_inherited` yields for the base key);
+    // `property_inherited` itself walks only this entry's ancestors,
+    // so unrelated keys simply return `None`.
+    let decls = doc.declarations();
+    let doc_default = match doc.priority_range() {
+        Some(r) if r.problem().is_none() => Some(Priority::from_atom(r.default)),
+        _ => None,
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    let push_key = |k: &str, candidates: &mut Vec<String>| {
+        if !candidates.iter().any(|x| x.eq_ignore_ascii_case(k)) {
+            candidates.push(k.to_string());
+        }
+    };
+    for (_, e) in &pairs {
+        for (k, _) in &e.properties {
+            push_key(k, &mut candidates);
+        }
+    }
+    for (p, _) in doc.file_properties() {
+        let base = p.base_key().to_string();
+        push_key(&base, &mut candidates);
+        if let Some(stripped) = base.strip_suffix("_ALL") {
+            push_key(stripped, &mut candidates);
+        }
+    }
+    for (task, e) in &mut pairs {
+        e.doc_priority_default = doc_default;
+        for key in &candidates {
+            let Some(inh) = decls.property_inherited(task.clone(), key) else {
+                continue;
+            };
+            // Join values from non-local levels only, outermost
+            // first, as `KEY+` reading does. A key set outright on
+            // the entry stops the walk at the local part, leaving
+            // nothing here.
+            let mut val = String::new();
+            for (p, origin) in inh.parts().iter().rev() {
+                if *origin == PropertyOrigin::Local || p.value().is_empty() {
+                    continue;
+                }
+                if !val.is_empty() {
+                    val.push(' ');
+                }
+                val.push_str(p.value());
+            }
+            if !val.is_empty() {
+                e.properties_inherited.push((key.clone(), val));
+            }
+        }
+    }
+    pairs.into_iter().map(|(_, e)| e).collect()
 }
 
 /// Convenience: parse `text` with `cfg` and extract entries for `file`.

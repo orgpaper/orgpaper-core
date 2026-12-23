@@ -48,7 +48,7 @@ After a =file:= link, everything after =::= is parsed by
 | ----------------- | --------------------- | --------------------------------------------------------------- |
 | =::*Heading text= | heading search        | yes - exact title match, case-insensitive                       |
 | =::123=           | line number (1-based) | yes                                                             |
-| =::/regexp/=      | regexp search         | partial - literal substring search; a status warning fires when the pattern contains regexp metacharacters (core has no regex engine by design) |
+| =::/regexp/=      | regexp search         | yes - Emacs syntax translated to the linear-time =regex= engine (=src/regexp.rs=); unsupported constructs (backreferences, word-edge anchors) fall back to a literal search with a status warning |
 | =::(label)=       | coderef target        | yes - literal "(label)" text search                             |
 | =::#custom-id=    | custom-id search      | yes - the heading whose own CUSTOM_ID property matches          |
 | anything else     | none                  | =Raw=; never resolves                                           |
@@ -114,18 +114,21 @@ formulas and capture:
 
 * Known gaps (ranked by likely annoyance)
 
-1. *Radio links are visual only.* orgcst deliberately does not turn
-   prose matching a radio target into a link node (that match is a
-   query, =Document::radio_links=), and the core maps the =Radio=
-   classification to Unsupported. The defining occurrence
-   (=<<<important info>>>) renders as a name chip and occurrences
-   as muted text; following them (Emacs =C-c C-c=) is not built.
-2. *=::/regexp/= is a substring search.* Deliberate v1 limit: the
-   core has no regex engine, so a pattern with metacharacters
-   searches literally and the app warns in the status line
-   (=regexp_looks_like_regexp=). Full support would add a regex
-   dependency in core and decide the Emacs-dialect differences
-   (\\(, \\|).
+1. *Radio links follow within the buffer.* orgcst deliberately
+   does not turn prose matching a radio target into a link node
+   (that match is a query, =Document::radio_links=), and the core
+   maps the =Radio= classification to Unsupported. The defining
+   occurrence (=<<<important info>>>) renders as a name chip and
+   occurrences as link text; following an occurrence jumps to the
+   definition, and following the definition jumps to its first
+   occurrence (Emacs =org-open-at-point= semantics).
+2. *=::/regexp/= uses a real regexp engine.* The pattern language
+   is Emacs's; =src/regexp.rs= translates it in memory to the
+   =regex= crate in ASCII mode (linear time, no backtracking).
+   Constructs without an analogue (numbered backreferences,
+   =\<=/=\>= anchors) are not translated: the search falls back to
+   a literal substring match and the app warns in the status line
+   (=regexp_looks_like_regexp= reports the metacharacters).
 3. *CUSTOM_ID is same-file only.* =[[#id]]= searches the current
    buffer. An index-wide answer (like =id:=) would need a
    custom_id column in the service index; the properties JSON is

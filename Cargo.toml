@@ -11,6 +11,10 @@ orgcst = { git = "https://github.com/orgpaper/orgcst", tag = "v0.4.0" }
 unicode-width = "0.2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 serde = { version = "1", features = ["derive"] }
+# Linear-time regexp engine for Emacs-pattern translation (ASCII mode
+# only; see src/regexp.rs). No Unicode tables: patterns and subjects
+# are matched with unicode(false).
+regex = { version = "1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 serde_json = "1"

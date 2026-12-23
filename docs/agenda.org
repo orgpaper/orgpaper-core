@@ -9,26 +9,45 @@ plus the thin mapping the service layer adds on top of it
 consumes these views lives in the =orgpaper= repository
 (=docs/agenda.org= there).
 
-Status snapshot: 2026-12-19. The unit tests in =agenda.rs= are the
+Status snapshot: 2026-12-23. The unit tests in =agenda.rs= are the
 executable oracle; if this file and the tests disagree, trust the
 tests and fix this file.
 
 * Where the views come from
 
-The views are the =AgendaView= enum (agenda.rs:38):
+The views are the =AgendaView= enum (agenda.rs):
 
-| View           | Core semantics                          | Used by UI today     |
-|----------------+-----------------------------------------+----------------------|
-| =Today=          | overdue + due today + deadline warnings | modeline counts only |
-| =Week { start }= | 7 days from =start=, day-grouped          | "Agenda" panel tab   |
-| =All=            | every live TODO entry, no date          | "TODOs" panel tab    |
+| View                | Core semantics                          | Used by UI today     |
+|---------------------+-----------------------------------------+----------------------|
+| =Today=               | overdue + due today + deadline warnings | modeline counts only |
+| =Span { start, days }=| =days= days from =start=, day-grouped    | calendar agenda      |
+| =All=                 | every live TODO entry, no date          | "TODOs" view         |
+| =Search { .. }=       | flat matcher hits (tags/search views)   | dispatcher =m/M=     |
+| =Upcoming { days }=   | next occurrence per entry in window     | custom commands      |
 
-These three are the whole view set: =Today= stopped being a panel
-and feeds only the modeline text "Agenda N today · M overdue"
-(=workspace.rs= =refresh_stats=). The other Emacs views
-(=Upcoming=, =Anytime=, =Someday=, =Logbook=) are not implemented
-- they were removed from the core (no UI ever wired them); see
-"Not implemented" below.
+=Span{7}= is the former =Week=; =Span= with =AgendaSpan::anchored=
+gives day/week/fortnight/month/year spans. =Today= feeds only the
+modeline text "Agenda N today · M overdue" (=workspace.rs=
+=refresh_stats=). =Anytime=, =Someday= and =Logbook= remain
+unimplemented; see "Not implemented" below.
+
+* Matchers
+
+=AgendaMatcher::compile= (matcher.rs) parses the Emacs matching
+expression: OR of AND clauses, signed tag terms tested against the
+inherited =tags_all=, ={regexp}= tag patterns, =/regexp/= headline
+terms, property comparisons (=KEY<op>value=, =KEY="str"=,
+=KEY={regexp}=, starred operators; special keys =TODO=,
+=PRIORITY=, =LEVEL=, =EFFORT= by duration, =SCHEDULED=/
+=DEADLINE= by date), and the legacy =/TODOEXPR= suffix. The
+optional matcher argument of =agenda()= filters entries before
+occurrence generation, so grouping, dedup and warnings all operate
+on the matched set. Regexps are Emacs syntax, translated in memory
+to the =regex= crate (=src/regexp.rs=; linear time, ASCII classes);
+unsupported constructs (backreferences, word-edge anchors) fall
+back to a literal search with a warning. One deliberate deviation:
+=Effort= compares as a duration (=Effort>1:00=), where Emacs reads
+=string-to-number=.
 
 * Common rules for all views
 
@@ -136,8 +155,9 @@ The core returns =(entry index, kind, date)= triples. The service
   matching occurrence only* - multi-day/range subtleties are not
   displayed (see DEFERRED.org in the app repo).
 - *Label*: =Deadline:= / =In N d.:= (warning appearance),
-  =Scheduled:= / =Sched.:= (carried-over scheduled). Repeater counts
-  ("Sched. Nx:") are *not* shown.
+  =Scheduled:= / =Sched.:= (carried-over scheduled), =Sched. Nx:=
+  (the Nth firing of a repeater), =Day k/N= (multi-day range
+  events).
 - *File filter*: when =agenda_files= is configured (default
   =inbox.org=, =agenda.org=), only entries from those files are
   returned. This filter applies *after* the core query, so counts
@@ -147,16 +167,17 @@ The core returns =(entry index, kind, date)= triples. The service
 
 | Feature                                    | Status      | Notes                                         |
 |--------------------------------------------+-------------+-----------------------------------------------|
-| Custom agenda commands / block agenda      | missing     | fixed views only                              |
-| Upcoming/Anytime/Someday/Logbook views     | missing     | removed from core (no UI ever wired them)     |
-| Search views (tag/regexp/property search)  | missing     | tag chip filter in UI is a post-filter only   |
+| Custom agenda commands / block agenda      | done        | declarative =[[agenda_command]]= tables        |
+| Upcoming view                              | done        | flat next-occurrence list                       |
+| Anytime/Someday/Logbook views              | missing     | not wired                                       |
+| Search views (tag/regexp/property search)  | done        | matcher + FTS body search                       |
 | Clock report grid (=org-agenda-clockreport=) | non-goal v1 | see app-repo DEFERRED.org                     |
 | Habits graph                               | non-goal v1 | habit interval (.+1d/3d) round-trips lossless |
-| Effort sorting/report                      | missing     | Effort is extracted and indexed, unused       |
+| Effort sorting/report                      | partial     | effort chip + matcher; no sorting strategy    |
 | Diary entries / holidays                   | missing     | diary timestamps dropped in the model         |
 | Timeline view                              | missing     |                                               |
-| Multi-day event markers (=Day 1/7=)          | missing     | first occurrence only                         |
-| =Sched. Nx:= repeater counts                 | missing     | regular labels always                         |
+| Multi-day event markers (=Day 1/7=)          | done        | body-timestamp ranges                           |
+| =Sched. Nx:= repeater counts                 | done        | scheduled repeaters                             |
 | Per-group sorting/grouping options         | missing     | single sort rule (above)                      |
 
 Desired example once implemented (custom command would look like the
