@@ -28,7 +28,7 @@ The file is written in Org syntax, like the rest of the project documentation (=
 
 - Parser errors shown to users no longer carry a crate prefix: =Priority Number(5) is outside the declared #+PRIORITIES: range= (was =orgcst: priority Number(5) …=). Priority cycling and setting handle the full numeric range (past 9 up to =[#64]=).
 - Span views keep every item inside the span: a deadline after the span end (inside the warning window) contributes warning days on the span days only, never an out-of-span row.
-- Clocking out or cancelling a running clock no longer deletes the line after the =CLOCK:= line, usually the =LOGBOOK= drawer's =:END:=. Repeated clock-in/clock-out cycles accumulate in the entry's single =LOGBOOK= drawer.
+- Clocking out or cancelling a running clock no longer deletes the line after the =CLOCK:= line, usually the =LOGBOOK= drawer's =:END:=. Repeated clock-in/clock-out cycles accumulate in the entry's single =LOGBOOK= drawer. Notes and state-change logs likewise find an existing =LOGBOOK= anywhere in the entry's section instead of creating a second drawer, and a new =LOGBOOK= goes after planning and properties even for a lowercase planning line or a file ending without a newline.
 
 ** [[compare:v0.3.2...v0.4.0][0.4.0]] -- 2026-12-21
 

@@ -629,81 +629,49 @@ fn insert_state_log(
 /// entry at `start`, creating the drawer when absent (see
 /// `insert_state_log` for placement rules).
 fn insert_log_block(text: &str, cfg: &CoreConfig, start: usize, block: &str) -> String {
-    // Scan the entry's own section (until the first child heading or
-    // body line) for the LOGBOOK drawer and for where a new drawer
-    // belongs: after the planning line and a PROPERTIES drawer.
-    let heading_end = text[start..]
-        .find('\n')
-        .map(|i| start + i + 1)
-        .unwrap_or(text.len());
-    let mut pos = heading_end;
-    let mut insert_at = heading_end;
-    let mut in_properties = false;
-    let mut logbook_at: Option<usize> = None;
-    while pos < text.len() {
-        let line_end = text[pos..]
-            .find('\n')
-            .map(|i| pos + i + 1)
-            .unwrap_or(text.len());
-        let line = text[pos..line_end].trim_end_matches(['\n', '\r']);
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('*') {
-            break;
+    // Placement follows orgcst's view of the entry, like `clock_in`:
+    // an existing LOGBOOK drawer anywhere in the entry's own section
+    // (after body text or another drawer included) receives the
+    // block first; a new drawer goes after the property drawer, else
+    // after planning, else after the heading. A hand scan here used
+    // to miss existing drawers past the first body line, insert a new
+    // drawer before a lowercase planning line, and glue `:LOGBOOK:`
+    // onto a final line without a newline.
+    let off = |ip: orgcst::InsertPoint| u32::from(ip.offset()) as usize;
+    let doc = parse(text, cfg);
+    let (at, payload): (usize, String) = match task_at(&doc, start) {
+        Some(task) => match task.drawer("LOGBOOK") {
+            Some(d) => (off(d.log_prepend_insert_point()), block.to_string()),
+            None if cfg.log_into_drawer => (
+                off(task.log_drawer_insert_point()),
+                format!(":LOGBOOK:\n{block}:END:\n"),
+            ),
+            None => (off(task.log_drawer_insert_point()), block.to_string()),
+        },
+        None => {
+            // No task at `start`: fall back to after the line at
+            // `start`, as before (callers validate `start` normally).
+            let from = start.min(text.len());
+            let at = text[from..]
+                .find('\n')
+                .map(|i| from + i + 1)
+                .unwrap_or(text.len());
+            let payload = if cfg.log_into_drawer {
+                format!(":LOGBOOK:\n{block}:END:\n")
+            } else {
+                block.to_string()
+            };
+            (at, payload)
         }
-        if in_properties {
-            if trimmed.eq_ignore_ascii_case(":END:") {
-                in_properties = false;
-                insert_at = line_end;
-            }
-            pos = line_end;
-            continue;
-        }
-        if trimmed.eq_ignore_ascii_case(":PROPERTIES:") {
-            in_properties = true;
-            pos = line_end;
-            continue;
-        }
-        if trimmed.eq_ignore_ascii_case(":LOGBOOK:") {
-            logbook_at = Some(line_end);
-            break;
-        }
-        if trimmed.starts_with("SCHEDULED:")
-            || trimmed.starts_with("DEADLINE:")
-            || trimmed.starts_with("CLOSED:")
-        {
-            insert_at = line_end;
-            pos = line_end;
-            continue;
-        }
-        if trimmed.starts_with(':') && trimmed.ends_with(':') {
-            // Another drawer: a LOGBOOK could still follow drawers
-            // in principle; keep scanning past it.
-            pos = line_end;
-            continue;
-        }
-        if trimmed.is_empty() {
-            pos = line_end;
-            continue;
-        }
-        break;
+    };
+    let at = at.min(text.len());
+    let mut out = String::with_capacity(text.len() + payload.len() + 1);
+    out.push_str(&text[..at]);
+    if at > 0 && !text[..at].ends_with('\n') {
+        out.push('\n');
     }
-
-    let mut out = String::with_capacity(text.len() + block.len() + 24);
-    if let Some(at) = logbook_at {
-        out.push_str(&text[..at]);
-        out.push_str(&block);
-        out.push_str(&text[at..]);
-    } else if cfg.log_into_drawer {
-        out.push_str(&text[..insert_at]);
-        out.push_str(":LOGBOOK:\n");
-        out.push_str(&block);
-        out.push_str(":END:\n");
-        out.push_str(&text[insert_at..]);
-    } else {
-        out.push_str(&text[..insert_at]);
-        out.push_str(&block);
-        out.push_str(&text[insert_at..]);
-    }
+    out.push_str(&payload);
+    out.push_str(&text[at..]);
     out
 }
 
@@ -2008,6 +1976,88 @@ mod tests {
              CLOCK: [2026-12-24 Thu 20:18]--[2026-12-24 Thu 20:18] =>  0:00\n\
              :END:\n"
         );
+    }
+
+    #[test]
+    fn add_note_finds_existing_logbook_anywhere_in_the_section() {
+        // Regression: `insert_log_block` hand-scanned only until the
+        // first body line, so a LOGBOOK after body text or after
+        // another drawer was missed and a second LOGBOOK created.
+        let cfg = CoreConfig::default();
+        let src = "* TODO T\nbody\n:LOGBOOK:\nCLOCK: [2026-12-24 Thu 09:00]--[2026-12-24 Thu 10:00] =>  1:00\n:END:\n";
+        let out = add_note(src, &cfg, 0, "hi", now()).unwrap();
+        assert_eq!(
+            out.text,
+            "* TODO T\nbody\n:LOGBOOK:\n  hi\nCLOCK: [2026-12-24 Thu 09:00]--[2026-12-24 Thu 10:00] =>  1:00\n:END:\n"
+        );
+        let src = "* TODO T\n:NOTES:\nblah\n:END:\n:LOGBOOK:\nold\n:END:\n";
+        let out = add_note(src, &cfg, 0, "hi", now()).unwrap();
+        assert_eq!(out.text.matches(":LOGBOOK:").count(), 1, "{}", out.text);
+        assert!(out.text.contains(":LOGBOOK:\n  hi\nold\n"), "{}", out.text);
+    }
+
+    #[test]
+    fn add_note_creates_logbook_after_planning_and_at_eof() {
+        // Regression: the hand scan recognised only uppercase
+        // planning keywords (a new drawer landed before a lowercase
+        // `scheduled:` line, demoting it from planning) and glued
+        // `:LOGBOOK:` onto a final line without a newline.
+        let cfg = CoreConfig::default();
+        let out = add_note(
+            "* TODO T\nscheduled: <2026-12-24 Thu>\n",
+            &cfg,
+            0,
+            "hi",
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            out.text,
+            "* TODO T\nscheduled: <2026-12-24 Thu>\n:LOGBOOK:\n  hi\n:END:\n"
+        );
+        let out = add_note("* TODO T", &cfg, 0, "hi", now()).unwrap();
+        assert_eq!(out.text, "* TODO T\n:LOGBOOK:\n  hi\n:END:\n");
+        let out = add_note(
+            "* TODO T\nSCHEDULED: <2026-12-24 Thu>",
+            &cfg,
+            0,
+            "hi",
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            out.text,
+            "* TODO T\nSCHEDULED: <2026-12-24 Thu>\n:LOGBOOK:\n  hi\n:END:\n"
+        );
+    }
+
+    #[test]
+    fn state_change_clocks_out_into_the_same_logbook() {
+        // `clock_out_when_done` closes the running clock, then the
+        // state line is logged: both must land in the one existing
+        // LOGBOOK, with its `:END:` intact.
+        let mut cfg = CoreConfig::default();
+        cfg.log_state_time = true;
+        let at = Now {
+            date: Date::new(2026, 12, 24).unwrap(),
+            time: (20, 18),
+        };
+        let src = "* TODO T\n:LOGBOOK:\nCLOCK: [2026-12-24 Thu 20:00]\n:END:\n";
+        let out = set_todo(src, Path::new("x.org"), &cfg, 0, Some("DONE"), at).unwrap();
+        assert_eq!(out.text.matches(":LOGBOOK:").count(), 1, "{}", out.text);
+        assert_eq!(out.text.matches(":END:").count(), 1, "{}", out.text);
+        assert!(
+            out.text.contains("- State \"DONE\"") && out.text.contains("from \"TODO\""),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .contains("CLOCK: [2026-12-24 Thu 20:00]--[2026-12-24 Thu 20:18] =>  0:18"),
+            "{}",
+            out.text
+        );
+        assert!(!has_running_clock(&out.text, &cfg, 0), "{}", out.text);
     }
 
     #[test]
