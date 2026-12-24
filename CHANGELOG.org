@@ -9,7 +9,9 @@ All notable changes to this project are documented in this file. The format foll
 
 The file is written in Org syntax, like the rest of the project documentation (=README.org=). Each release is a second-level heading of the form =** [[compare:v<x.y.z>...v<x.y.z>][<x.y.z>]] -- date=, with the version wrapped in a =compare:= link, and =Added=, =Changed= and =Fixed= subsections. Newest releases come first; unreleased changes sit under the =Unreleased= heading.
 
-** [[compare:v0.4.0...HEAD][Unreleased]]
+** [[compare:v0.5.0...HEAD][Unreleased]]
+
+** [[compare:v0.4.0...v0.5.0][0.5.0]] -- 2026-12-24
 
 *** Added
 
