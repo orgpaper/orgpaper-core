@@ -1447,16 +1447,19 @@ pub fn clock_cancel(text: &str, cfg: &CoreConfig, start: usize) -> Result<Edited
         return Ok(Edited::unchanged(original));
     };
     let end = u32::from(task.entry_range().end()) as usize;
-    let Some((s, e, _)) = running_clock_range(&doc, Some((start, end))) else {
+    let Some((s, _, _)) = running_clock_range(&doc, Some((start, end))) else {
         return Ok(Edited::unchanged(original));
     };
     let line_start = text[..s.min(text.len())]
         .rfind('\n')
         .map(|i| i + 1)
         .unwrap_or(0);
-    let line_end = text[e.min(text.len())..]
+    // The clock node's range includes the line's trailing newline, so
+    // the line ends at the first newline from its first byte, not
+    // the first newline after the range (that is the next line's).
+    let line_end = text[line_start..]
         .find('\n')
-        .map(|i| e + i + 1)
+        .map(|i| line_start + i + 1)
         .unwrap_or(text.len());
     let mut new = String::with_capacity(text.len());
     new.push_str(&text[..line_start]);
@@ -1542,15 +1545,19 @@ fn close_clock_at_range(
     now: Now,
 ) -> Result<String, OpError> {
     let closed = format_closed_clock(start_data, now);
-    // The clock node range covers the `CLOCK: ...` line content.
+    // The clock node range covers the `CLOCK: ...` line including its
+    // trailing newline, so the line's newline is the first one at or
+    // after the range start. Scanning from the range end would find
+    // the next line's newline and swallow that line (the drawer's
+    // `:END:` when the clock is the drawer's last line).
     let line_start = text[..range.0.min(text.len())]
         .rfind('\n')
         .map(|i| i + 1)
         .unwrap_or(0);
-    let mut line_end = range.1.min(text.len());
-    while line_end < text.len() && text.as_bytes()[line_end] != b'\n' {
-        line_end += 1;
-    }
+    let line_end = text[line_start..]
+        .find('\n')
+        .map(|i| line_start + i)
+        .unwrap_or(text.len());
     let indent_end = text[line_start..]
         .find("CLOCK:")
         .map(|i| line_start + i)
@@ -1968,6 +1975,39 @@ mod tests {
         let out = clock_out(&inn.text, &cfg, 0, t2).unwrap();
         assert!(out.text.contains("=>  1:36"), "{}", out.text);
         assert!(!out.text.contains("09:00]\n"), "{}", out.text);
+        assert!(out.text.contains(":END:\n"), "{}", out.text);
+    }
+
+    #[test]
+    fn repeated_clock_cycles_stay_in_one_logbook() {
+        // Regression: closing a running clock scanned for the line
+        // end from the clock node's range end, which includes the
+        // line's newline, so it swallowed the following line (the
+        // drawer's `:END:`). The next clock-in then opened a new
+        // LOGBOOK instead of joining the existing drawer.
+        let cfg = CoreConfig::default();
+        let at = |h: u8, m: u8| Now {
+            date: Date::new(2026, 12, 24).unwrap(),
+            time: (h, m),
+        };
+        let mut text = "* TODO Deep work\n".to_string();
+        for (h1, m1, h2, m2) in [(20, 18, 20, 18), (20, 18, 20, 19), (20, 19, 20, 19)] {
+            text = clock_in(&text, &cfg, 0, at(h1, m1)).unwrap().text;
+            assert_eq!(text.matches(":LOGBOOK:").count(), 1, "{text}");
+            assert_eq!(text.matches(":END:").count(), 1, "{text}");
+            text = clock_out(&text, &cfg, 0, at(h2, m2)).unwrap().text;
+            assert_eq!(text.matches(":LOGBOOK:").count(), 1, "{text}");
+            assert_eq!(text.matches(":END:").count(), 1, "{text}");
+        }
+        assert_eq!(
+            text,
+            "* TODO Deep work\n\
+             :LOGBOOK:\n\
+             CLOCK: [2026-12-24 Thu 20:19]--[2026-12-24 Thu 20:19] =>  0:00\n\
+             CLOCK: [2026-12-24 Thu 20:18]--[2026-12-24 Thu 20:19] =>  0:01\n\
+             CLOCK: [2026-12-24 Thu 20:18]--[2026-12-24 Thu 20:18] =>  0:00\n\
+             :END:\n"
+        );
     }
 
     #[test]
@@ -2158,6 +2198,7 @@ mod tests {
         assert!(has_running_clock(src2, &cfg, 0));
         let out2 = clock_cancel(src2, &cfg, 0).unwrap();
         assert!(!out2.text.contains("CLOCK:"), "{}", out2.text);
+        assert!(out2.text.contains(":END:\n"), "{}", out2.text);
         assert!(!has_running_clock(&out2.text, &cfg, 0));
 
         let src3 = "#+TAGS: { work home } office\n* TODO T :work:\n";
