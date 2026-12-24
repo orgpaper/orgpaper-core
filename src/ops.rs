@@ -2128,6 +2128,51 @@ mod tests {
     }
 
     #[test]
+    fn set_property_places_and_removes_the_drawer_cleanly() {
+        // PROPERTIES placement mirrors LOGBOOK's: a created drawer
+        // goes after planning (lowercase included) and before any
+        // LOGBOOK, a final line without a newline gets its own line,
+        // and deleting the last property removes the whole drawer
+        // without touching what followed it.
+        let cfg = CoreConfig::default();
+        let out = set_property(
+            "* TODO T\nscheduled: <2026-12-24 Thu>\n",
+            &cfg,
+            0,
+            "ID",
+            Some("abc"),
+        )
+        .unwrap();
+        assert_eq!(
+            out.text,
+            "* TODO T\nscheduled: <2026-12-24 Thu>\n:PROPERTIES:\n:ID: abc\n:END:\n"
+        );
+        let out = set_property("* TODO T", &cfg, 0, "ID", Some("abc")).unwrap();
+        assert_eq!(out.text, "* TODO T\n:PROPERTIES:\n:ID: abc\n:END:\n");
+        let out = set_property(
+            "* TODO T\n:LOGBOOK:\nold\n:END:\n",
+            &cfg,
+            0,
+            "ID",
+            Some("abc"),
+        )
+        .unwrap();
+        assert_eq!(
+            out.text,
+            "* TODO T\n:PROPERTIES:\n:ID: abc\n:END:\n:LOGBOOK:\nold\n:END:\n"
+        );
+        let out = set_property(
+            "* TODO T\n:PROPERTIES:\n:X: 1\n:END:\n:LOGBOOK:\nold\n:END:\n",
+            &cfg,
+            0,
+            "X",
+            None,
+        )
+        .unwrap();
+        assert_eq!(out.text, "* TODO T\n:LOGBOOK:\nold\n:END:\n");
+    }
+
+    #[test]
     fn archive_moves_subtree_with_props() {
         let cfg = CoreConfig::default();
         let src = "* Area\n** TODO Old task :x:\nSCHEDULED: <2026-01-01 Thu>\nbody\n* Keep\n";
