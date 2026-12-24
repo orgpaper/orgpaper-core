@@ -213,6 +213,23 @@ impl TimestampData {
         Date::parse(&self.date)
     }
 
+    /// Absolute minute count (`days * 1440 + HH:MM`, missing time is
+    /// midnight) for elapsed-time arithmetic such as a running
+    /// clock's duration. `None` when the date does not parse.
+    pub fn absolute_minutes(&self) -> Option<i64> {
+        let d = self.date_parsed()?;
+        let (h, m) = match &self.time {
+            Some(t) => {
+                let mut it = t.split(':');
+                let h: i64 = it.next()?.parse().ok()?;
+                let m: i64 = it.next().unwrap_or("0").parse().unwrap_or(0);
+                (h, m)
+            }
+            None => (0, 0),
+        };
+        Some(d.to_days() * 1440 + h * 60 + m)
+    }
+
     pub fn with_date(&self, date: Date) -> TimestampData {
         let mut t = self.clone();
         t.date = date.format();
@@ -434,6 +451,10 @@ pub struct Entry {
     pub doc_priority_default: Option<Priority>,
     pub id: Option<String>,
     pub effort: Option<String>,
+    /// Start stamp of a running (unclosed) `CLOCK:` line in the
+    /// entry's own section, when one is running.
+    #[serde(default)]
+    pub running_clock: Option<TimestampData>,
 }
 
 impl Entry {
@@ -536,6 +557,25 @@ pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Ent
             .map(|c| u32::from(c.subtree_range().start()) as usize)
             .unwrap_or(subtree_end);
         let heading_end_off = u32::from(star_line.end()) as usize;
+        // A running clock is an unclosed CLOCK line (a single
+        // inactive stamp, no range) in this entry's own range.
+        let entry_range = task.entry_range();
+        let (er_start, er_end) = (
+            u32::from(entry_range.start()) as usize,
+            u32::from(entry_range.end()) as usize,
+        );
+        let running_clock: Option<TimestampData> = doc.clocks().find_map(|clock| {
+            let r = clock.range();
+            let (s, e) = (u32::from(r.start()) as usize, u32::from(r.end()) as usize);
+            if s < er_start || e > er_end {
+                return None;
+            }
+            let ts = clock.timestamp()?;
+            if ts.shape() != TimestampShape::Inactive {
+                return None;
+            }
+            TimestampData::from_org(&ts)
+        });
         let body_timestamps: Vec<TimestampData> = if section_end > heading_end_off {
             let range = TextRange::new(
                 TextSize::from(heading_end_off as u32),
@@ -575,6 +615,7 @@ pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Ent
             body_timestamps,
             id: prop("ID"),
             effort: prop("Effort"),
+            running_clock,
             properties,
             properties_inherited: Vec::new(),
             doc_priority_default: None,
@@ -746,6 +787,21 @@ mod tests {
             c.effective_priority(&CoreConfig::default()),
             Priority::Letter('B')
         );
+    }
+
+    #[test]
+    fn running_clock_extracted() {
+        let src = "* NEXT Clocked task\n:LOGBOOK:\nCLOCK: [2026-12-24 Thu 09:00]\n:END:\n* TODO Closed clock\n:LOGBOOK:\nCLOCK: [2026-12-24 Thu 09:00]--[2026-12-24 Thu 10:00] =>  1:00\n:END:\n* TODO Parent\n** TODO Child clocked\n:LOGBOOK:\nCLOCK: [2026-12-24 Thu 11:30]\n:END:\n";
+        let es = entries(src);
+        let running: Vec<Option<i64>> = es
+            .iter()
+            .map(|e| e.running_clock.as_ref().and_then(|t| t.absolute_minutes()))
+            .collect();
+        let d = Date::new(2026, 12, 24).unwrap().to_days();
+        assert_eq!(running[0], Some(d * 1440 + 9 * 60), "{running:?}");
+        assert_eq!(running[1], None, "closed clock range is not running");
+        assert_eq!(running[2], None, "child clock does not mark the parent");
+        assert_eq!(running[3], Some(d * 1440 + 11 * 60 + 30), "{running:?}");
     }
 
     #[test]
