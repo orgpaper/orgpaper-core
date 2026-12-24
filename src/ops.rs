@@ -1371,7 +1371,16 @@ fn clock_input_running(now: Now) -> ClockInput {
 pub fn clock_in(text: &str, cfg: &CoreConfig, start: usize, now: Now) -> Result<Edited, OpError> {
     let original = text.to_string();
     let mut cur = text.to_string();
-    cur = close_any_running_clock(&cur, cfg, now)?;
+    let (next, closed) = close_any_running_clock(&cur, cfg, now)?;
+    cur = next;
+    // Closing the previous clock rewrites its line in place, which
+    // lengthens it: a target entry below it moves by the same delta,
+    // so the caller's `start` (in pre-close coordinates) must move
+    // with it or `task_ref` no longer finds the entry.
+    let start = match closed {
+        Some((clock_end, delta)) if clock_end <= start => (start as i64 + delta) as usize,
+        _ => start,
+    };
     let tref = task_ref(&parse(&cur, cfg), start)?;
     cur = apply_op(
         &cur,
@@ -1555,12 +1564,22 @@ fn close_open_clock_in(
     close_clock_at_range(text, cfg, (s, e), &data, now)
 }
 
-fn close_any_running_clock(text: &str, cfg: &CoreConfig, now: Now) -> Result<String, OpError> {
+/// Close the document's running clock, if any. Returns the new text
+/// and, when a clock was closed, its range end in the old text plus
+/// the byte delta of the rewrite, so callers can shift offsets that
+/// pointed below it.
+fn close_any_running_clock(
+    text: &str,
+    cfg: &CoreConfig,
+    now: Now,
+) -> Result<(String, Option<(usize, i64)>), OpError> {
     let doc = parse(text, cfg);
     let Some((s, e, data)) = running_clock_range(&doc, None) else {
-        return Ok(text.to_string());
+        return Ok((text.to_string(), None));
     };
-    close_clock_at_range(text, cfg, (s, e), &data, now)
+    let new = close_clock_at_range(text, cfg, (s, e), &data, now)?;
+    let delta = new.len() as i64 - text.len() as i64;
+    Ok((new, Some((e, delta))))
 }
 
 pub struct ArchiveOutcome {
@@ -1976,6 +1995,54 @@ mod tests {
              CLOCK: [2026-12-24 Thu 20:18]--[2026-12-24 Thu 20:18] =>  0:00\n\
              :END:\n"
         );
+    }
+
+    #[test]
+    fn clock_in_switches_the_running_clock_to_another_entry() {
+        // Org runs one clock per document: clocking in elsewhere
+        // closes the previous clock (duration recorded, line kept).
+        // Regression: closing rewrites the CLOCK line longer, so a
+        // target entry *below* the running one shifted and the old
+        // `start` no longer named it (`EntryNotFound`).
+        let cfg = CoreConfig::default();
+        let at = |h: u8, m: u8| Now {
+            date: Date::new(2026, 12, 24).unwrap(),
+            time: (h, m),
+        };
+        let src = "* NEXT Write the docs :work:\nSCHEDULED: <2026-12-22 Tue>\nDocument the kubernetes migration steps here.\n* TODO Fix the sink :home:office:\nSCHEDULED: <2026-12-18 Fri>\n";
+        let first = clock_in(src, &cfg, 0, at(20, 0)).unwrap();
+        let second = first.text.find("* TODO Fix").unwrap();
+        let switched = clock_in(&first.text, &cfg, second, at(20, 5)).unwrap();
+        assert_eq!(
+            switched.text,
+            "* NEXT Write the docs :work:\n\
+             SCHEDULED: <2026-12-22 Tue>\n\
+             :LOGBOOK:\n\
+             CLOCK: [2026-12-24 Thu 20:00]--[2026-12-24 Thu 20:05] =>  0:05\n\
+             :END:\n\
+             Document the kubernetes migration steps here.\n\
+             * TODO Fix the sink :home:office:\n\
+             SCHEDULED: <2026-12-18 Fri>\n\
+             :LOGBOOK:\n\
+             CLOCK: [2026-12-24 Thu 20:05]\n\
+             :END:\n"
+        );
+        assert!(
+            !has_running_clock(&switched.text, &cfg, 0),
+            "{}",
+            switched.text
+        );
+        let second = switched.text.find("* TODO Fix").unwrap();
+        assert!(
+            has_running_clock(&switched.text, &cfg, second),
+            "{}",
+            switched.text
+        );
+        // Switching back up to the entry above the running clock.
+        let back = clock_in(&switched.text, &cfg, 0, at(20, 7)).unwrap();
+        assert!(has_running_clock(&back.text, &cfg, 0), "{}", back.text);
+        assert_eq!(back.text.matches("CLOCK:").count(), 3, "{}", back.text);
+        assert_eq!(back.text.matches(":END:").count(), 2, "{}", back.text);
     }
 
     #[test]
