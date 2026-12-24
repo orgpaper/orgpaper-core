@@ -42,7 +42,21 @@ impl fmt::Display for OpError {
             OpError::EntryNotFound(s) => write!(f, "no entry starts at byte {s}"),
             OpError::NotAnOutline(s) => write!(f, "entry at byte {s} is not an outline"),
             OpError::Invalid(m) => write!(f, "invalid operation: {m}"),
-            OpError::Org(m) => write!(f, "orgcst: {m}"),
+            // The wrapped Org error reads as its own sentence in
+            // the echo area: no crate prefix, first letter raised
+            // ("Priority Number(5) is outside ...").
+            OpError::Org(m) => {
+                let mut chars = m.chars();
+                match chars.next() {
+                    Some(first) => {
+                        for c in first.to_uppercase() {
+                            write!(f, "{c}")?;
+                        }
+                        write!(f, "{}", chars.as_str())
+                    }
+                    None => Ok(()),
+                }
+            }
         }
     }
 }
@@ -1866,6 +1880,18 @@ mod tests {
     }
 
     #[test]
+    fn org_error_display_has_no_crate_prefix() {
+        let msg = OpError::Org(
+            "priority Number(5) is outside the declared #+PRIORITIES: range".to_string(),
+        )
+        .to_string();
+        assert_eq!(
+            msg,
+            "Priority Number(5) is outside the declared #+PRIORITIES: range"
+        );
+    }
+
+    #[test]
     fn cycle_priority_honors_declared_range() {
         let cfg = CoreConfig::default();
         let file = Path::new("a.org");
@@ -1893,6 +1919,17 @@ mod tests {
         let src4 = "* Task\n";
         let out = cycle_priority(src4, file, &cfg, 0, true).unwrap();
         assert!(out.text.contains("* [#A] Task"), "{}", out.text);
+        // Two-digit numeric range 1..64 with default 4: cycling past
+        // 9 and writing [#64] both work (no single-digit assumption).
+        let src64 = "#+PRIORITIES: 1 64 4\n* [#9] Task\n";
+        let (values, default) = priority_range_values(src64, &cfg);
+        assert_eq!(values.len(), 64);
+        assert_eq!(default, Priority::Number(4));
+        let at = src64.find("* [#9]").unwrap();
+        let out = cycle_priority(src64, file, &cfg, at, true).unwrap();
+        assert!(out.text.contains("* [#10] Task"), "{}", out.text);
+        let out = set_priority(src64, &cfg, at, Some(Priority::Number(64))).unwrap();
+        assert!(out.text.contains("* [#64] Task"), "{}", out.text);
         // Cookie outside the declared range behaves like no cookie.
         let src5 = "#+PRIORITIES: A C B\n* [#Z] Task\n";
         let out = cycle_priority(src5, file, &cfg, src5.find("* [#Z]").unwrap(), true).unwrap();
