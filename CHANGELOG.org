@@ -23,6 +23,10 @@ The file is written in Org syntax, like the rest of the project documentation (=
 
 - The link =::/regexp/= search is a real regexp match now (Emacs syntax, translated); see above. The documented "no regex engine by design" limit is removed.
 
+*** Fixed
+
+- Span views keep every item inside the span: a deadline after the span end (inside the warning window) contributes warning days on the span days only, never an out-of-span row.
+
 ** [[compare:v0.3.2...v0.4.0][0.4.0]] -- 2026-12-21
 
 *** Changed

@@ -424,23 +424,30 @@ pub fn agenda(
                         &occurrences_in(ts, start, end.add_days(warning)),
                     );
                     for date in occ {
-                        items.push(AgendaItem {
-                            entry: i,
-                            kind: AgendaKind::Deadline,
-                            date,
-                        });
+                        // The deadline day itself only joins the
+                        // span when it falls inside it. Occurrences
+                        // up to `warning` days past the end still
+                        // contribute their in-span warning days
+                        // below, but an out-of-span item would be a
+                        // selectable row the panel cannot render.
+                        if date <= end {
+                            items.push(AgendaItem {
+                                entry: i,
+                                kind: AgendaKind::Deadline,
+                                date,
+                            });
+                        }
                         // Warning days: shown (as "In N d.:") on each
-                        // day from max(start, date-warning) to date-1.
+                        // day from max(start, date-warning) to
+                        // min(date-1, end).
                         let warn_from = date.add_days(-warning).max(start);
                         let mut d = warn_from;
-                        while d < date {
-                            if !(d == date) {
-                                items.push(AgendaItem {
-                                    entry: i,
-                                    kind: AgendaKind::Deadline,
-                                    date: d,
-                                });
-                            }
+                        while d < date && d <= end {
+                            items.push(AgendaItem {
+                                entry: i,
+                                kind: AgendaKind::Deadline,
+                                date: d,
+                            });
                             d = d.add_days(1);
                         }
                     }
@@ -737,6 +744,55 @@ mod tests {
         // Both: scheduled Thu, warning+deadline Sun (deadline wins Sun).
         assert!(on("Both", 17), "{items:?}");
         assert!(on("Both", 20), "{items:?}");
+    }
+
+    #[test]
+    fn span_keeps_deadline_warnings_inside_span_only() {
+        // A deadline after the span end (inside the warning
+        // window) contributes warning appearances on the span
+        // days, but no item may carry a date outside the span:
+        // the panel renders exactly the span days, so an
+        // out-of-span item would be a selectable invisible row.
+        let cfg = CoreConfig::default();
+        let src = "\
+* TODO DeadlineAfter\nDEADLINE: <2026-12-25 Fri>\n\
+* TODO DeadlineFarAfter\nDEADLINE: <2027-01-15 Fri>\n";
+        let es = parse_entries(src, Path::new("a.org"), &cfg);
+        let monday = Date::new(2026, 12, 14).unwrap();
+        let items = agenda(
+            &es,
+            AgendaView::Span {
+                start: monday,
+                days: 7,
+            },
+            monday,
+            &cfg,
+            None,
+        );
+        let end = Date::new(2026, 12, 20).unwrap();
+        assert!(
+            items.iter().all(|it| it.date >= monday && it.date <= end),
+            "{items:?}"
+        );
+        // In-span warnings for the 12-25 deadline are present...
+        assert!(
+            items.iter().any(|it| {
+                es[it.entry].title == "DeadlineAfter" && it.date == Date::new(2026, 12, 20).unwrap()
+            }),
+            "{items:?}"
+        );
+        // ...but nothing on or after the deadline day itself.
+        assert!(
+            !items.iter().any(|it| es[it.entry].title == "DeadlineAfter"
+                && it.date.to_days() >= Date::new(2026, 12, 25).unwrap().to_days()),
+            "{items:?}"
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|it| es[it.entry].title == "DeadlineFarAfter"),
+            "{items:?}"
+        );
     }
 
     #[test]
