@@ -34,13 +34,13 @@ Error policy (two distinct kinds - this matters):
 Entry points in the app, all funneling into one editor method:
 
 - The quiet =Recalculate= button at the right edge of each =#+TBLFM:= line (hidden in source mode; painted over otherwise empty space, never shifting the formula text - a line whose text reaches the right edge simply gets no button): applies that line only.
-- =C-c C-c= (=org-ctrl-c-ctrl-c=, contextual, intercepted before the global keymap): on a =#+TBLFM:= line, applies that line. Inside a table the branch is *not implemented* (a deliberate no-op; Emacs realigns / maybe-recalculates the line); anywhere else the status line says =C-c C-c can do nothing useful here=. The chord used to be bound to Capture globally; Capture now has its modeline button and =M-x org-capture=, and no keybinding.
+- =C-c C-c= (=org-ctrl-c-ctrl-c=, contextual, intercepted before the global keymap): on a =#+TBLFM:= line, applies that line. Inside a table it aligns and recalculates the current row, and with a prefix argument (=C-u C-c C-c=) it recalculates the whole table, as in Emacs; anywhere else the status line says =C-c C-c can do nothing useful here=. The chord used to be bound to Capture globally; Capture now has its modeline button and =M-x org-capture=, and no keybinding.
 - =C-c *= (=org-ctrl-c-star=, likewise contextual): in a table, recalculates the current row; on a =#+TBLFM:= line, that line; anywhere else, toggles the current line's heading status (=org-toggle-heading=, single line only).
 - Table context menu (right-click): "Recalculate row" and "Recalculate table" next to Insert/Delete; on a formula line, "Apply formulas" and "Recalculate table".
 - =M-x=: =org-table-recalculate= (current row), =org-table-calc-current-TBLFM=, =org-ctrl-c-ctrl-c=, =org-ctrl-c-star=, =org-toggle-heading= - the same actions as the keys.
-- Which-key (pause after =C-c=): lists the contextual sequences the caret context offers (=C-c *= wherever it applies, =C-c C-c= only on a formula line), each labeled with the command it will run in this context (=org-toggle-heading= on a plain line, =org-table-recalculate= in a cell, =org-table-calc-current-TBLFM= on a formula line). The contextual sequences are intercepted before the global keymap by caret context, so they are deliberately not global bindings; the keymap layer only supplies the plain trie bindings.
+- Which-key (pause after =C-c=): lists the contextual sequences the caret context offers (=C-c *= wherever it applies, =C-c C-c= in a table and on a formula line), each labeled with the command it will run in this context (=org-toggle-heading= on a plain line, =org-table-recalculate= for =C-c *= in a cell, =org-table-calc-current-TBLFM= for =C-c *= on a formula line, =org-ctrl-c-ctrl-c= for =C-c C-c= in a table). The contextual sequences are intercepted before the global keymap by caret context, so they are deliberately not global bindings; the keymap layer only supplies the plain trie bindings. A prefix argument is part of the sequence: pausing after =C-c= with =C-u= active titles the popup with the argument (=C-u 4 C-c …=), and =C-u C-c *= / =C-u C-c C-c= recalculate the whole table.
 
-*Not* implemented: the =C-u= forms (=C-u C-c *= whole table, =C-u C-u ...= =org-table-iterate=) - the app has no prefix-argument machinery, so whole-table is menu-only and iterate-until-stable does not exist; cell-only recalculation (Emacs has no such command either - the row is the unit); the other =org-ctrl-c-ctrl-c= branches (statistics cookies, tags, source blocks). Recalculation is still *not* run automatically on open or on edit: a table whose stored results are stale (e.g. cells containing =#ERROR= copied from elsewhere) keeps showing the stored text until recalculated; an automatic recalc-on-save policy remains a separate decision.
+*Not* implemented: =org-table-iterate= (=C-u C-u ...= recalculate until stable); cell-only recalculation (Emacs has no such command either - the row is the unit); the other =org-ctrl-c-ctrl-c= branches (statistics cookies, tags, source blocks). Recalculation is still *not* run automatically on open or on edit: a table whose stored results are stale (e.g. cells containing =#ERROR= copied from elsewhere) keeps showing the stored text until recalculated; an automatic recalc-on-save policy remains a separate decision.
 
 * Formula grammar
 
@@ -106,8 +106,9 @@ Numbers print the way Org prints them: integers without a decimal point, otherwi
 | Named *table* references (=#+NAME:= + =remote()=) | missing  | no cross-table formulas at all                             |
 | Formatting flags (=;%.2f=, =;t=, =;N=)            | ignored  | parsed off and dropped                                     |
 | Auto-recalc on open/edit/save               | missing  | manual only; entry points under "Triggering" above         |
-| =C-c C-c= inside a table                      | not impl | Emacs realigns / maybe-recalculates the line; here a no-op |
-| =C-u C-c *=, =org-table-iterate=                | not impl | no prefix-argument machinery; iterate-until-stable missing |
+| =C-c C-c= inside a table                      | implemented | current row (all fields); with =C-u= the whole table |
+| =C-u C-c *=                                     | implemented | whole table via the prefix argument |
+| =org-table-iterate=                             | not impl | iterate-until-stable missing |
 | Cell-only recalculation                     | not impl | the row is the recalculation unit (as in Emacs)            |
 
 * Examples
