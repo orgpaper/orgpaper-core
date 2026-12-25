@@ -95,5 +95,5 @@ A missing/unloadable standalone image paints a grey placeholder box naming the f
 [[shell:ls -la]]                         -> STATUS: shell: links are never executed
 [[doi:10.1000/xyz]]                      -> https://doi.org/10.1000/xyz (with #+LINK: doi), else External literal
 https://orgmode.org                      -> External, OS opener
-<<<important>>> ... important            -> definition chip; occurrence muted text (no follow in v1)
+<<<important>>> ... important            -> radio targets; definition chip, same-file occurrence jumps
 #+end_example
