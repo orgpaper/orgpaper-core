@@ -1,11 +1,10 @@
 #+title: Capture templates
 #+language: en
 #+options: toc:nil num:nil
+#+snapshot_date: 2026-12-25
 
 Reference for =orgpaper-core/src/capture.rs= (expansion + insertion)
 and how the application feeds it context.
-
-Status snapshot: 2026-12-19.
 
 * Pipeline
 

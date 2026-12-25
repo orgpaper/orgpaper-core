@@ -11,14 +11,14 @@ The crate has no I/O or GUI dependencies. Files on disk remain the source of tru
 * Layout
 
 - =model= :: Entry data structures, timestamps, priorities, and extraction from orgcst. Includes =EntryRef= for keeping track of entries across reparses.
-- =agenda= :: Queries for Today, Upcoming, Anytime, Someday, All, and Logbook. Repeater occurrences are generated within defined limits.
+- =agenda= :: Queries for Today, Span, Upcoming, Search, and All, plus stuck projects. Repeater occurrences are generated within defined limits.
 - =ops= :: Text editing operations. Each operation takes text and returns the updated text together with the edits made. Used by both the file service and the editor buffer.
 - =table= :: Table alignment using orgcst, row and column operations, and a safe =#+TBLFM:= formula DSL. Elisp and Calc expressions are not supported.
 - =capture= :: Capture template expansion, including =%?=, =%U=, =%i=, =%a=, =%<fmt>=, and prompts. Supports insertion under a headline or at the end of a file.
 - =spell= :: Spellcheck tokenization (maximal letter runs in any script; mixed-script words stay whole) and pure language resolution (=LanguageId=, buffer/file/user-default priorities, static Local Variables parsing). Uses orgcst source ranges to skip Org syntax and excluded content. Spell checking itself is provided through the =SpellChecker= trait.
 - =link= :: Resolution of =file:=, =id:=, fuzzy, and URL links, plus inline image detection. =elisp:= and =shell:= links are never executed.
 - =date= :: Date arithmetic without timezone handling.
-- =config= :: =CoreConfig= with TODO sequences, =org-log-done=, warning days, tag inheritance, tag alignment, and agenda settings.
+- =config= :: =CoreConfig= with TODO sequences, =org-log-done= and state-change note rules, warning days, tag inheritance, tag alignment, agenda spans, deduplication, future-repeat filtering, stuck-project settings, and folding defaults.
 
 * Documentation
 
@@ -36,6 +36,8 @@ Topic references live in =docs/=:
 - Agenda deduplication is enabled by default.
 - Drawers are folded by default in the GUI. This is an editor behavior, not part of the core.
 - The formula DSL includes additional aliases such as =sum= and =mean=, and supports =lookup()=.
+- Local and inherited properties are stored separately; =effective_property= and =effective_effort= join them the way =org-entry-get= reads them.
+- =set_tags= enforces exclusive =#+TAGS:= groups; the last member of a group wins.
 
 * License
 

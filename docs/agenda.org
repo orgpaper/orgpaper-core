@@ -1,6 +1,7 @@
 #+title: Agenda semantics
 #+language: en
 #+options: toc:nil num:nil
+#+snapshot_date: 2026-12-25
 
 This file is the reference for what the core agenda queries do and do
 not do. It describes =orgpaper-core/src/agenda.rs= (the query engine)
@@ -9,7 +10,7 @@ plus the thin mapping the service layer adds on top of it
 consumes these views lives in the =orgpaper= repository
 (=docs/agenda.org= there).
 
-Status snapshot: 2026-12-23. The unit tests in =agenda.rs= are the
+The unit tests in =agenda.rs= are the
 executable oracle; if this file and the tests disagree, trust the
 tests and fix this file.
 
@@ -22,14 +23,18 @@ The views are the =AgendaView= enum (agenda.rs):
 | =Today=               | overdue + due today + deadline warnings | modeline counts only |
 | =Span { start, days }=| =days= days from =start=, day-grouped    | calendar agenda      |
 | =All=                 | every live TODO entry, no date          | "TODOs" view         |
-| =Search { .. }=       | flat matcher hits (tags/search views)   | dispatcher =m/M=     |
+| =Search { todo_only, show_done }= | flat matcher hits           | dispatcher =m=/=M=   |
 | =Upcoming { days }=   | next occurrence per entry in window     | custom commands      |
 
 =Span{7}= is the former =Week=; =Span= with =AgendaSpan::anchored=
-gives day/week/fortnight/month/year spans. =Today= feeds only the
-modeline text "Agenda N today · M overdue" (=workspace.rs=
-=refresh_stats=). =Anytime=, =Someday= and =Logbook= remain
-unimplemented; see "Not implemented" below.
+gives day/week/fortnight/month/year spans (the =agenda_span=
+config key; custom and month/year anchors start on Monday, the
+1st and January 1st). =Search= has =todo_only= and =show_done=
+switches; the FTS body search of the dispatcher =s=/=S= views is
+service-side, not a core view. =Today= feeds only the modeline text
+"Agenda N today · M overdue" (=workspace.rs= =refresh_stats=).
+=Anytime=, =Someday= and =Logbook= remain unimplemented; see "Not
+implemented" below.
 
 * Matchers
 
@@ -95,24 +100,28 @@ Without dedup this entry would produce two Today rows, as Emacs
 does. With dedup (default, see below) it produces one row, kind
 =Deadline=.
 
-*** Week { start }
+*** Span { start, days }
 
-The panel view. Seven days starting at =start= (the UI always passes
-the Monday of the displayed week):
+The panel view. =days= days starting at =start= (the week view
+passes the Monday of the displayed week with =days = 7=):
 
-- =SCHEDULED= occurrences inside the week; an overdue scheduled
-  entry carries onto the *first* day of the week (unless DONE).
-- =DEADLINE= occurrences inside the week *plus warning appearances*
+- =SCHEDULED= occurrences inside the span; an overdue scheduled
+  entry carries onto the *first* day of the span (unless DONE).
+- =DEADLINE= occurrences inside the span *plus warning appearances*
   on each day from =date - warning_days= to =date - 1= (rendered as
   "In N d.:" - see the service label mapping below). Occurrences up
-  to =warning_days= past the week end are considered so warnings
-  landing inside the week are generated.
+  to =warning_days= past the span end are considered so warnings
+  landing inside the span are generated.
+- *Repeater scope*: =future_repeats= (=all= default, =next=, =none=;
+  the Emacs =org-agenda-show-future-repeats=) filters whether future
+  occurrences of repeating timestamps enter the span. Applies to
+  =Span= and =Upcoming=.
 - *Body timestamps* (plain active timestamps in the entry's own
   section, e.g. an =Event= heading followed by a timestamp line)
   appear as =AgendaKind::Timestamp= events, repeater-aware.
 - Kind collisions on the same entry+date are always collapsed
   (deadline > scheduled > timestamp), regardless of the dedup
-  config - the week grid is a calendar, one cell per entry per day.
+  config - the calendar grid is one cell per entry per day.
 
 *** All
 
@@ -137,7 +146,9 @@ passes:
    deadline).
 
 Scope per view: =Today= applies both passes when the config is on;
-=Week= always collapses per (entry, date), config or not.
+=Span= always collapses per (entry, date), config or not;
+=Upcoming= always collapses per entry (one row per entry, by
+construction).
 
 Set =agenda_dedup = false= in =init.org= to get Emacs-style
 separate Scheduled/Deadline lines.
@@ -168,7 +179,10 @@ The core returns =(entry index, kind, date)= triples. The service
 | Feature                                    | Status      | Notes                                         |
 |--------------------------------------------+-------------+-----------------------------------------------|
 | Custom agenda commands / block agenda      | done        | declarative =[[agenda_command]]= tables        |
-| Upcoming view                              | done        | flat next-occurrence list                       |
+| Upcoming view                              | done        | flat next-occurrence list, deduped per entry   |
+| Stuck projects (=org-agenda-list-stuck-projects=) | done | matcher =stuck_match= (default =+LEVEL=1=), next-action keywords =stuck_next= (default =NEXT=); a project is an entry with =LEVEL=1= descendants and no =stuck_next= descendant |
+| =future_repeats= (=org-agenda-show-future-repeats=) | done | =all=/=next=/=none=, filters repeater occurrences in =Span= and =Upcoming |
+| =AgendaSpan= anchors (day/fortnight/month/year) | done   | =agenda_span= config key, Monday/1st/Jan-1 anchoring |
 | Anytime/Someday/Logbook views              | missing     | not wired                                       |
 | Search views (tag/regexp/property search)  | done        | matcher + FTS body search                       |
 | Clock report grid (=org-agenda-clockreport=) | non-goal v1 | see app-repo DEFERRED.org                     |

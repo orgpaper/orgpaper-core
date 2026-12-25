@@ -1,13 +1,12 @@
 #+title: Links: classification, resolution, activation
 #+language: en
 #+options: toc:nil num:nil
+#+snapshot_date: 2026-12-25
 
 Reference for =orgpaper-core/src/link.rs= and the app's activation
 path. Parsing/classification is orgcst's job (=ClassifiedLink=);
 this file covers what the core turns it into and why some Org link
 kinds deliberately do nothing.
-
-Status snapshot: 2026-12-19.
 
 * Layers
 
@@ -25,18 +24,18 @@ Status snapshot: 2026-12-19.
 
 * Resolution table (core)
 
-| Link as written                                      | Resolution              | Behavior                                       |
-| ---------------------------------------------------- | ----------------------- | ---------------------------------------------- |
-| =file:path=, =./rel/path= (bare filename)            | =File=                  | absolute vs. source dir, normalized lexically  |
+| Link as written                            | Resolution            | Behavior                                       |
+|---+---+---|
+| =file:path=, =./rel/path= (bare filename)      | =File=                  | absolute vs. source dir, normalized lexically  |
 | =https://...=, =mailto:...=, =ftp:=, =news:= (=Url=) | =External=              | handed to the OS opener                        |
-| =id:UUID=                                            | =Id=                    | index lookup (below)                           |
-| =#custom-id=                                         | =CustomId=              | same-file heading search via =by_custom_id=    |
-| =(coderef)=                                          | =Coderef=               | literal "(label)" search in the current buffer |
-| =[[Some Heading]]=, =[[*Heading]]= (fuzzy)           | =Fuzzy=                 | same-file heading search only                  |
-| =<<<radio target>>> occurrence prose                 | =Radio= -> Unsupported  | "radio links are not followed in v1"           |
-| =elisp:...=, =shell:...=                             | Unsupported             | *never executed*, by policy                    |
-| =help:...=, =shortdoc:...=                           | Unsupported             | "unsupported in v1"                            |
-| any other =type:path=                                | =External("type:path")= | OS opener gets the literal URI                 |
+| =id:UUID=                                    | =Id=                    | index lookup (below)                           |
+| =#custom-id=                                 | =CustomId=              | same-file heading search via =by_custom_id=      |
+| =(coderef)=                                  | =Coderef=               | literal "(label)" search in the current buffer |
+| =[[Some Heading]]=, =[[*Heading]]= (fuzzy)     | =Fuzzy=                 | same-file heading search only                  |
+| =<<<radio target>>> occurrence prose       | =Radio= -> Unsupported  | "radio links are not followed in v1"           |
+| =elisp:...=, =shell:...=                       | Unsupported           | *never executed*, by policy                      |
+| =help:...=, =shortdoc:...=                     | Unsupported           | "unsupported in v1"                            |
+| any other =type:path=                        | =External("type:path")= | OS opener gets the literal URI                 |
 
 * Search options (=path::search=, =path::*heading=)
 
@@ -45,7 +44,7 @@ After a =file:= link, everything after =::= is parsed by
 =find_by_search= in the app:
 
 | Search syntax     | Emacs meaning         | Ours                                                            |
-| ----------------- | --------------------- | --------------------------------------------------------------- |
+|---+---+---|
 | =::*Heading text= | heading search        | yes - exact title match, case-insensitive                       |
 | =::123=           | line number (1-based) | yes                                                             |
 | =::/regexp/=      | regexp search         | yes - Emacs syntax translated to the linear-time =regex= engine (=src/regexp.rs=); unsupported constructs (backreferences, word-edge anchors) fall back to a literal search with a status warning |

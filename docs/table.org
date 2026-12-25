@@ -1,11 +1,12 @@
 #+title: Org tables and the formula DSL
 #+language: en
 #+options: toc:nil num:nil
+#+snapshot_date: 2026-12-25
 
 Reference for =orgpaper-core/src/table.rs=: the grid model, alignment,
 structural operations, and the safe =#+TBLFM:= formula DSL.
 
-Status snapshot: 2026-12-19. Tests in =table.rs= are the oracle.
+Tests in =table.rs= are the oracle.
 
 * Alignment and the grid
 

@@ -1,6 +1,7 @@
 #+title: Core domain semantics
 #+language: en
 #+options: toc:nil num:nil
+#+snapshot_date: 2026-12-25
 
 Reference for =model.rs=, =ops.rs=, =config.rs= - the domain layer
 between the orgcst tree and everything else. The parser knows all of
@@ -8,8 +9,6 @@ Org syntax; the core deliberately reduces a document to *headings
 and their task metadata*, because agenda/ops only need that. This
 file records the reduction, so "the parser supports X, why doesn't
 Y?" questions have one answer.
-
-Status snapshot: 2026-12-19.
 
 * The Entry model (=model.rs=)
 
@@ -21,12 +20,15 @@ tasks) and reduces each to owned plain data:
 | =level, start, heading_end, subtree_end= | task ranges                         | byte offsets; basis of =EntryRef= identity                                                |
 | =todo, is_done=                          | TODO keyword + effective vocabulary | done-ness from the document's own =#+TODO:= sequences when present                        |
 | =commented=                              | =COMMENT= keyword                     | descendants of COMMENT headings are filtered at agenda level, not here                  |
-| =priority=                               | =[#A]=/[#0]-[#64] cookie            | =None= reads as =priority_default= (=B=) via =effective_priority=                               |
+| =priority=                               | =[#A]=/[#0]-[#64] cookie            | resolution order: cookie, then the document's =#+PRIORITIES:= default (=doc_priority_default=), then config =priority_default= (=effective_priority=) |
 | =title=                                  | heading title text (trimmed)        | raw inline markup text, not rendered                                                    |
 | =tags_own / tags_all=                    | written tags; own+ancestor+file     | inheritance policy applied here (config flags), orgcst only reports origins             |
 | =scheduled/deadline/closed=              | planning line                       | =TimestampData= (see below)                                                               |
 | =body_timestamps=                        | timestamps in own section only      | excludes planning and child subtrees; no table/src interior distinction beyond orgcst's |
-| =properties=                             | property drawer, *local only*         | plus extracted shortcuts =id=, =effort= (case-insensitive keys)                             |
+| =properties=                             | property drawer, local drawer       | plus extracted shortcuts =id=, =effort= (case-insensitive keys)                             |
+| =properties_inherited=                   | orgcst inherited-property walk      | parent drawers plus =#+PROPERTY:= file defaults and =KEY+= accumulation                   |
+| =doc_priority_default=                   | document =#+PRIORITIES:= line       | effective default for cookie-less entries, ahead of config                               |
+| =running_clock=                          | open =CLOCK:= line in the entry     | =None= means no clock is running; =clock_in= closes any running clock first              |
 
 Everything that is not a heading task - paragraphs, lists,
 footnotes, quote/verse/special blocks, tables as structures,
@@ -34,14 +36,17 @@ drawers other than PROPERTIES - does not enter the model at all.
 Table cells are reached only through =table.rs= grids when an
 operation targets a table (see =docs/table.org=).
 
-Inheritance gap: orgcst can walk inherited properties
-(=property_inherited=, incl. =#+PROPERTY:= file defaults and
-=KEY+= accumulation). The core does *not* use it: =Entry.properties= is the
-local drawer only. Consequences: an =Effort=
-set on a parent heading does not appear on children, and
-=#+PROPERTY: Effort_ALL 1:00= defaults are invisible to the
-inspector/agenda (DEFERRED.org in the app repo tracks the UI half
-of this).
+Local and inherited properties are kept in separate fields:
+=Entry.properties= is the local drawer, =Entry.properties_inherited=
+carries what orgcst's inheritance walk produces (parent drawers,
+=#+PROPERTY:= file defaults, =KEY+= accumulation). The joins read
+like =org-entry-get=: =effective_property(key)= checks local first,
+then inherited, and =effective_effort()= returns the joined =Effort=
+so a parent's effort applies to children and the matcher compares
+it. Writing stays local by design: =set_property= only ever touches
+the entry's own drawer. What is still missing is UI: the inspector
+does not offer =Effort_ALL= completion values (DEFERRED.org in the
+app repo).
 
 * Timestamps (=TimestampData=)
 
@@ -70,13 +75,20 @@ diffs are computed for the editor, but the text is authoritative):
 | Operation                                    | Org semantics implemented                                                  |
 |----------------------------------------------+----------------------------------------------------------------------------|
 | =set_todo / cycle_todo=                        | incl. repeater flip on done (detail below)                                 |
+| =set_todo_with_note=                           | same, plus the state-change note the UI collected via =todo_note_requirement= |
+| =todo_note_requirement=                        | answers whether a state change must prompt for a note: per-keyword =@=/=!= markers, =org-log-done = "note"=, =C-u= forcing |
 | =set_priority=                                 | letter/number cookies; agenda ordering rank                                |
-| =set_tags=                                     | own-tag rewrite with =org-tags-column= alignment option                      |
-| =set_planning=                                 | canonical DEADLINE/SCHEDULED/CLOSED order on write                         |
+| =set_tags=                                     | own-tag rewrite with =org-tags-column= alignment option; exclusive =#+TAGS:= groups enforced, last member wins |
+| =set_planning / shift_planning=                | canonical DEADLINE/SCHEDULED/CLOSED order on write; =shift_planning= moves SCHEDULED/DEADLINE by days (agenda date shift) |
 | =set_property=                                 | local drawer only                                                          |
 | =toggle_checkbox* / update_statistics_cookies= | binary and partial modes; parents and cookies updated on toggle            |
-| =clock_in / clock_out=                         | CLOCK lines; state changes clock out a running clock (=clock_out_when_done=) |
-| =archive_subtree=                              | uses =#+ARCHIVE:= location (orgcst fact) or default                          |
+| =clock_in / clock_out / clock_cancel=          | CLOCK lines; =clock_in= closes any running clock first; state changes clock out a running clock (=clock_out_when_done=); =clock_cancel= removes the running clock without stamping |
+| =add_note=                                     | appends the note text as indented LOGBOOK lines (the newest item; drawer created when absent, after the PROPERTIES drawer) |
+| =state_log_lines=                              | parses LOGBOOK state lines back (used by the app's log plumbing)           |
+| =kill_entry=                                   | deletes the entry's subtree                                                |
+| =relevel_text=                                 | re-indents a subtree after level changes                                   |
+| =archive_subtree=                              | uses =#+ARCHIVE:= location (orgcst fact) or default                        |
+| =has_running_clock=                            | whether the entry carries an open CLOCK line                               |
 
 Repeater flip in detail: marking an entry done whose
 SCHEDULED or DEADLINE repeats shifts the date by the repeater
@@ -88,17 +100,14 @@ sequence (last state for =#+TYP_TODO:= sequences), removes
 
 Semantics *not* implemented in ops:
 
-- =org-log-done = "note"= / TODO-keyword =@= enter/leave markers:
-  =LogDone::Note= behaves exactly like =Time= (writes =CLOSED:=,
-  no note prompt). The fast-key/log notation from =#+TODO:=
-  parentheses is *parsed* (orgcst =TodoSettings=) and carried in
-  config, but notes are never prompted for.
-- *LOGBOOK state-change logging*: entering/leaving states does not
-  append "- State ..." lines to a LOGBOOK drawer. The drawer is
-  preserved verbatim (it's just text to us); nothing reads it back
-  either.
-- Effort estimates, clock *resolution* (clocked-in time display),
-  refiling rules beyond the app's own commands.
+- *Log view*: the note lines are written and =state_log_lines=
+  parses them back, but no agenda log view reads them yet
+  (DEFERRED.org in the app repo).
+- *Effort editing*: =effective_effort()= joins inherited and local
+  =Effort= and the matcher compares it as a duration, but no op sets
+  or edits an effort estimate.
+- Clock *resolution* (clocked-in time display beyond the elapsed
+  chip), refiling rules beyond the app's own commands.
 
 * File settings: who interprets =#+KEY:=
 
@@ -113,22 +122,22 @@ Current state across core+app:
 | Keyword                                         | Parsed by orgcst            | Interpreted here                                                                             |
 |-------------------------------------------------+-----------------------------+----------------------------------------------------------------------------------------------|
 | =#+TODO:/SEQ_TODO:/TYP_TODO:=                     | yes, carving                | yes, per-file sequences override config                                                      |
-| =#+PRIORITIES:=                                   | yes, typed                  | partial - cycling (keyboard/chip/inspector) and write validation honor the declared range via core =cycle_priority=; agenda effective default still comes from config, not the document default |
-| =#+TAGS:=                                         | yes, typed (incl. {groups}) | partial - inheritance yes; exclusive groups parsed but not enforced/used as groups           |
+| =#+PRIORITIES:=                                   | yes, typed                  | yes - cycling (keyboard/chip/inspector) and write validation honor the declared range via core =cycle_priority=; the document default wins for cookie-less entries ahead of config |
+| =#+TAGS:=                                         | yes, typed (incl. {groups}) | yes - inheritance, and =set_tags= enforces exclusive groups (last member wins)               |
 | =#+FILETAGS:=                                     | yes                         | yes, merged into tags_all                                                                     |
-| =#+PROPERTY:=                                     | yes, typed                  | partial - read by orgcst inheritance walk; core model doesn't use inherited values (above)   |
+| =#+PROPERTY:=                                     | yes, typed                  | yes - file defaults and =KEY+= accumulation reach =properties_inherited= and the =effective_*= joins (model above) |
 | =#+MACRO:=                                        | yes, MacroDef facts         | display only - the editor expands defined macros on screen (chip + body); no core expander |
 | =#+LINK:=                                         | yes, abbrev facts           | yes - expanded at follow time from the live buffer's facts (docs/link.org); %() forms refused |
-| =#+TITLE:=                                        | generic keyword             | yes, service reads it for file candidates                                                    |
+| =#+TITLE:=                                        | generic keyword             | parsed; =OrgService::file_title= reads it, but no UI consumes it today (find-file candidates show plain listings) |
 | =#+CATEGORY:=                                     | generic keyword             | yes agenda category fallback chain (service)                                                 |
 | =#+ARCHIVE:=                                      | generic keyword             | yes archive operations (service)                                                             |
 | =#+SETUPFILE:=                                    | generic keyword             | no - not loaded; declarations inside setup files never apply (DEFERRED.org #1 in app repo)   |
 | =#+OPTIONS:=                                      | generic keyword             | no - H:/num:/toc:/p:/d: all inert                                                            |
-| =#+STARTUP:=                                      | generic keyword             | no - fold-on-open policy is the app's own                                                    |
+| =#+STARTUP:=                                      | generic keyword             | partial - =overview=/=folded= fold every heading on load; =content=/=showall=/=showeverything= open all and suppress the drawer default; other values ignored |
 | =#+TOC:=                                          | generic keyword             | no - no generated TOC                                                                        |
 | =#+INCLUDE:=                                      | generic keyword             | no - no inclusion (and no export to be export-only for)                                      |
 | =#+BIND:=, =#+HTML_*:=, =#+LATEX:=, =#+AUTHOR:=, ...    | generic keyword             | no - inert (muted lines in the editor)                                                       |
-| =#+CONSTANTS:=                                    | generic keyword             | yes, table formulas only only (docs/table.org)                                               |
+| =#+CONSTANTS:=                                    | generic keyword             | yes, table formulas only (docs/table.org)                                                    |
 | affiliated (=CAPTION/NAME/ATTR_*/HEADER/RESULTS=) | yes, tree node + views      | partial - CAPTION consumed as the image caption in the editor; RESULTS lines chip-styled; NAME/ATTR_* inert |
 
 * Spell checking (=spell.rs=)
