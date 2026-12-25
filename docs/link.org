@@ -3,24 +3,14 @@
 #+options: toc:nil num:nil
 #+snapshot_date: 2026-12-25
 
-Reference for =orgpaper-core/src/link.rs= and the app's activation
-path. Parsing/classification is orgcst's job (=ClassifiedLink=);
-this file covers what the core turns it into and why some Org link
-kinds deliberately do nothing.
+Reference for =orgpaper-core/src/link.rs= and the app's activation path. Parsing/classification is orgcst's job (=ClassifiedLink=); this file covers what the core turns it into and why some Org link kinds deliberately do nothing.
 
 * Layers
 
-1. *orgcst* parses all four link shapes (plain =type:path=, angle
-   =<type:path>=, bracket =[[path][desc]]=, radio targets
-   =<<<...>>>= definitions) and classifies bracket paths into
-   =LinkTarget=: File / Id / CustomId / Coderef / Url / Fuzzy /
-   Radio / Other.
-2. *orgpaper-core =resolve()=* maps a classification + source
-   file to a =Resolution= (plain data, no I/O).
-3. *orgpaper-service* enriches: =resolve_link()= classifies raw
-   text; =entry_by_id()= answers from the SQLite index.
-4. *orgpaper app* acts: =open_link_at_caret= executes a
-   =Resolution=; the editor decides image previews.
+1. *orgcst* parses all four link shapes (plain =type:path=, angle =<type:path>=, bracket =[[path][desc]]=, radio targets =<<<...>>>= definitions) and classifies bracket paths into =LinkTarget=: File / Id / CustomId / Coderef / Url / Fuzzy / Radio / Other.
+2. *orgpaper-core =resolve()=* maps a classification + source file to a =Resolution= (plain data, no I/O).
+3. *orgpaper-service* enriches: =resolve_link()= classifies raw text; =entry_by_id()= answers from the SQLite index.
+4. *orgpaper app* acts: =open_link_at_caret= executes a =Resolution=; the editor decides image previews.
 
 * Resolution table (core)
 
@@ -30,18 +20,17 @@ kinds deliberately do nothing.
 | =https://...=, =mailto:...=, =ftp:=, =news:= (=Url=) | =External=              | handed to the OS opener                        |
 | =id:UUID=                                    | =Id=                    | index lookup (below)                           |
 | =#custom-id=                                 | =CustomId=              | same-file heading search via =by_custom_id=      |
+|---+---+---|
 | =(coderef)=                                  | =Coderef=               | literal "(label)" search in the current buffer |
 | =[[Some Heading]]=, =[[*Heading]]= (fuzzy)     | =Fuzzy=                 | same-file heading search only                  |
-| =<<<radio target>>> occurrence prose       | =Radio= -> Unsupported  | "radio links are not followed in v1"           |
+| <<<radio target>>> occurrence prose       | =Radio= -> Unsupported  | "radio links are not followed in v1"           |
 | =elisp:...=, =shell:...=                       | Unsupported           | *never executed*, by policy                      |
 | =help:...=, =shortdoc:...=                     | Unsupported           | "unsupported in v1"                            |
 | any other =type:path=                        | =External("type:path")= | OS opener gets the literal URI                 |
 
 * Search options (=path::search=, =path::*heading=)
 
-After a =file:= link, everything after =::= is parsed by
-=parse_search= and, once the target file is open, executed by
-=find_by_search= in the app:
+After a =file:= link, everything after =::= is parsed by =parse_search= and, once the target file is open, executed by =find_by_search= in the app:
 
 | Search syntax     | Emacs meaning         | Ours                                                            |
 |---+---+---|
@@ -54,113 +43,44 @@ After a =file:= link, everything after =::= is parsed by
 
 * Activation in the app (=open_link_at_caret=)
 
-- Invoked by the =org-open-at-point= command (=M-x= / menu
-  "Open Link"), the context menu when the caret is inside a
-  link, and *Ctrl+click* on a link (plain click still places the
-  caret - Typora-style reveal shows the raw path; the pointer
-  cursor appears under Ctrl+hover). Footnote references jump on
-  RET/click instead. (TODO/priority/checkbox chips *are*
-  clickable on plain click - see the editor doc in the app repo.)
-- =File= to an .org file: opens it and jumps to the ::search
-  target if any. =File= to a directory: shows it in the Files
-  panel. Other files: handed to the OS opener.
+- Invoked by the =org-open-at-point= command (=M-x= / menu "Open Link"), the context menu when the caret is inside a link, and *Ctrl+click* on a link (plain click still places the caret - Typora-style reveal shows the raw path; the pointer cursor appears under Ctrl+hover). Footnote references jump on RET/click instead. (TODO/priority/checkbox chips *are* clickable on plain click - see the editor doc in the app repo.)
+- =File= to an .org file: opens it and jumps to the ::search target if any. =File= to a directory: shows it in the Files panel. Other files: handed to the OS opener.
 - =External=: OS opener (=open_url=).
-- =Id=: looked up in the service index (=entry_by_id= over all
-  indexed entries under =org_dir=). Hit -> open file at the entry.
-  Miss -> status "No entry with ID ...". This requires the target
-  file to be indexed; an ID that exists only in an unindexed file
-  does not resolve.
-- =Fuzzy=: searched in the current buffer first; on a miss the
-  service index answers with an exact normalized-title match
-  across indexed files (Emacs searches the agenda files; unsaved
-  buffers are invisible until saved+indexed, same as =id:=).
-  Multiple hits open the first in file,start order with a status
-  note. Miss everywhere -> status message.
-- =CustomId=: same-buffer search for the heading whose own
-  =CUSTOM_ID= property matches (descendants never inherit it).
-  Miss -> status message. (Index-wide CUSTOM_ID lookup is not
-  built; properties JSON in the index could answer it later.)
-- Standalone =Coderef=: literal "(label)" search in the current
-  buffer. Miss -> status message.
+- =Id=: looked up in the service index (=entry_by_id= over all indexed entries under =org_dir=). Hit -> open file at the entry. Miss -> status "No entry with ID ...". This requires the target file to be indexed; an ID that exists only in an unindexed file does not resolve.
+- =Fuzzy=: searched in the current buffer first; on a miss the service index answers with an exact normalized-title match across indexed files (Emacs searches the agenda files; unsaved buffers are invisible until saved+indexed, same as =id:=). Multiple hits open the first in file,start order with a status note. Miss everywhere -> status message.
+- =CustomId=: same-buffer search for the heading whose own =CUSTOM_ID= property matches (descendants never inherit it). Miss -> status message. (Index-wide CUSTOM_ID lookup is not built; properties JSON in the index could answer it later.)
+- Standalone =Coderef=: literal "(label)" search in the current buffer. Miss -> status message.
 - =Unsupported=: the reason string goes to the status line.
-- A separate command copies the link address (=org-copy-link-address=):
-  for =File= it copies the absolute resolved path, =External= the
-  URI, =Id= the =id:...= form, everything else the raw target text.
+- A separate command copies the link address (=org-copy-link-address=): for =File= it copies the absolute resolved path, =External= the URI, =Id= the =id:...= form, everything else the raw target text.
 
-Activation is shape-aware: the editor returns the link node's own
-classification (=Link::classified()=) and =raw_link()= (angle
-brackets stripped, bracket escapes resolved), so bracket, plain
-and angle links all follow the same path. =classify_link_for=
-remains for raw strings and also strips one surrounding =<…>=.
+Activation is shape-aware: the editor returns the link node's own classification (=Link::classified()=) and =raw_link()= (angle brackets stripped, bracket escapes resolved), so bracket, plain and angle links all follow the same path. =classify_link_for= remains for raw strings and also strips one surrounding =<...>=.
 
 * Why the unsupported set looks like this
 
-The refusals are one coherent policy, the same one behind table
-formulas and capture:
+The refusals are one coherent policy, the same one behind table formulas and capture:
 
-- *Never execute code.* =elisp:= and =shell:= links are refused
-  outright (Emacs would prompt, then run). There is no prompt path
-  because there is no executor; opening an untrusted .org file must
-  not be able to run anything. Same policy class as rejecting
-  Elisp/Calc in =#+TBLFM:= and refusing =%(sexp)= in capture.
-- *Never execute silently through the OS either*: an unknown
-  =type:= with no =#+LINK:= abbreviation is passed to the OS
-  opener literally, which usually goes nowhere. That failure is
-  visible (OS error in the status line), not silent.
-- =help:= / =shortdoc:= would need Emacs help-node rendering; there
-  is no help system to open, so they are refused instead of being
-  passed to the OS as nonsense URIs.
+- *Never execute code.* =elisp:= and =shell:= links are refused outright (Emacs would prompt, then run). There is no prompt path because there is no executor; opening an untrusted .org file must not be able to run anything. Same policy class as rejecting Elisp/Calc in =#+TBLFM:= and refusing =%(sexp)= in capture.
+- *Never execute silently through the OS either*: an unknown =type:= with no =#+LINK:= abbreviation is passed to the OS opener literally, which usually goes nowhere. That failure is visible (OS error in the status line), not silent.
+- =help:= / =shortdoc:= would need Emacs help-node rendering; there is no help system to open, so they are refused instead of being passed to the OS as nonsense URIs.
 
 * Known gaps (ranked by likely annoyance)
 
-1. *Radio links follow within the buffer.* orgcst deliberately
-   does not turn prose matching a radio target into a link node
-   (that match is a query, =Document::radio_links=), and the core
-   maps the =Radio= classification to Unsupported. The defining
-   occurrence (=<<<important info>>>) renders as a name chip and
-   occurrences as link text; following an occurrence jumps to the
-   definition, and following the definition jumps to its first
-   occurrence (Emacs =org-open-at-point= semantics).
-2. *=::/regexp/= uses a real regexp engine.* The pattern language
-   is Emacs's; =src/regexp.rs= translates it in memory to the
-   =regex= crate in ASCII mode (linear time, no backtracking).
-   Constructs without an analogue (numbered backreferences,
-   =\<=/=\>= anchors) are not translated: the search falls back to
-   a literal substring match and the app warns in the status line
-   (=regexp_looks_like_regexp= reports the metacharacters).
-3. *CUSTOM_ID is same-file only.* =[[#id]]= searches the current
-   buffer. An index-wide answer (like =id:=) would need a
-   custom_id column in the service index; the properties JSON is
-   already stored, so a scan fallback is possible meanwhile.
-4. *Fuzzy falls back to the index, not to unindexed files.*
-   Headings in files outside =org_dir= or not yet rescanned are
-   invisible to the cross-file fallback (same limitation as =id:=).
-5. *Plain abbreviated links are not recognized as links.*
-   =#+LINK:= expansion happens at follow time for bracket/plain
-   links the parser already recognized. A plain =doi:10…= in prose
-   only becomes a =LINK= node when the parse config knows the
-   type; a two-pass parse (collect abbrev keys, reparse with
-   =with_link_types=) is a possible phase 2.
-6. *Quoted multiword #+LINK: keys* (=#+LINK: "Nu Html Checker" …=)
-   misparse in orgcst's whitespace-token key reading (inherited
-   limitation, affects expansion keys with spaces).
+1. *Radio links follow within the buffer.* orgcst deliberately does not turn prose matching a radio target into a link node (that match is a query, =Document::radio_links=), and the core maps the =Radio= classification to Unsupported. The defining occurrence (=<<<important info>>>=) renders as a name chip and occurrences as link text; following an occurrence jumps to the definition, and following the definition jumps to its first occurrence (Emacs =org-open-at-point= semantics).
+2. *=::/regexp/= uses a real regexp engine.* The pattern language is Emacs's; =src/regexp.rs= translates it in memory to the =regex= crate in ASCII mode (linear time, no backtracking). Constructs without an analogue (numbered backreferences, =\<=/= \ >= anchors) are not translated: the search falls back to a literal substring match and the app warns in the status line (=regexp_looks_like_regexp= reports the metacharacters).
+3. *CUSTOM_ID is same-file only.* =[[#id]]= searches the current buffer. An index-wide answer (like =id:=) would need a custom_id column in the service index; the properties JSON is already stored, so a scan fallback is possible meanwhile.
+4. *Fuzzy falls back to the index, not to unindexed files.* Headings in files outside =org_dir= or not yet rescanned are invisible to the cross-file fallback (same limitation as =id:=).
+5. *Plain abbreviated links are not recognized as links.* =#+LINK:= expansion happens at follow time for bracket/plain links the parser already recognized. A plain =doi:10…= in prose only becomes a =LINK= node when the parse config knows the type; a two-pass parse (collect abbrev keys, reparse with =with_link_types=) is a possible phase 2.
+6. *Quoted multiword #+LINK: keys* (=#+LINK: "Nu Html Checker" ...=) misparse in orgcst's whitespace-token key reading (inherited limitation, affects expansion keys with spaces).
 
 * Images (a link behavior of its own)
 
 A link previews inline when (=image_preview_path= + editor):
 
 - it is a standalone-line =file:= link (whole trimmed line);
-- the target extension is png/jpg/jpeg/gif/webp/svg/bmp/ico/avif
-  (the mimetype proxy; dimensions are sniffed from the bytes);
-- a description is allowed and becomes the caption under the
-  image; without one, an affiliated =#+CAPTION:= supplies it.
+- the target extension is png/jpg/jpeg/gif/webp/svg/bmp/ico/avif (the mimetype proxy; dimensions are sniffed from the bytes);
+- a description is allowed and becomes the caption under the image; without one, an affiliated =#+CAPTION:= supplies it.
 
-A missing/unloadable standalone image paints a grey placeholder
-box naming the file (never raw link text). Everything else - an
-image link mid-paragraph, an image link inside a table cell -
-renders as ordinary link-styled text (in cells: description-only,
-like other cell links). See =docs/editor.org= in the app repo for
-the visual side.
+A missing/unloadable standalone image paints a grey placeholder box naming the file (never raw link text). Everything else - an image link mid-paragraph, an image link inside a table cell - renders as ordinary link-styled text (in cells: description-only, like other cell links). See =docs/editor.org= in the app repo for the visual side.
 
 * Examples
 
@@ -168,12 +88,12 @@ the visual side.
 [[file:notes.org::*Project Plan]]        -> opens notes.org at "Project Plan"
 [[file:notes.org::42]]                   -> opens notes.org at line 42
 [[file:code.rs::(setup)]]                -> opens code.rs, finds "(setup)"
-[[id:9f2c...]]                             -> jumps via index to that entry
+[[id:9f2c...]]                           -> jumps via index to that entry
 [[Plain Heading]]                        -> same-file heading jump
 [[#links]]                               -> jumps to the heading with CUSTOM_ID links
 [[(setup)]]                              -> STATUS: Coderef not resolved: (setup)
 [[shell:ls -la]]                         -> STATUS: shell: links are never executed
 [[doi:10.1000/xyz]]                      -> https://doi.org/10.1000/xyz (with #+LINK: doi), else External literal
 https://orgmode.org                      -> External, OS opener
-<<<important>>> ... important              -> definition chip; occurrence muted text (no follow in v1)
+<<<important>>> ... important            -> definition chip; occurrence muted text (no follow in v1)
 #+end_example

@@ -3,37 +3,18 @@
 #+options: toc:nil num:nil
 #+snapshot_date: 2026-12-25
 
-Reference for =orgpaper-core/src/capture.rs= (expansion + insertion)
-and how the application feeds it context.
+Reference for =orgpaper-core/src/capture.rs= (expansion + insertion) and how the application feeds it context.
 
 * Pipeline
 
-1. Templates live in the app config (=init.org=): one TOML
-   table per template, with =key=, =name=, =file=, optional
-   =headline=, =template=. Defaults shipped are the
-   classic =t= (Task), =s= (Scheduled Task), =l= (Link/Bookmark).
-2. The modeline Capture button or =M-x org-capture= opens a
-   minibuffer picker (fuzzy filter, RET runs the template; a
-   template's =key= is an identifier in config, not a keybinding,
-   and the picker shows no key hints);
-   =capture_expand= runs the core expander.
-3. Unanswered prompt occurrences (=Expanded.prompts=, each with a
-   stable per-occurrence key) are asked one by one in the
-   minibuffer (=PendingCapture= in the app), answers are stored
-   in =CaptureCtx.prompt_answers= keyed by that occurrence key,
-   and the template is re-expanded.
-4. =capture_add= (service) inserts the expanded text into the
-   target file: under =headline= as its last child (headline created
-   at EOF if absent, entries re-leveled to its level + 1, exactly
-   one blank line before a heading entry), or at EOF when no
-   headline is configured. The file is then opened with the caret
-   at the =%?= position (=Expanded.cursor=).
+1. Templates live in the app config (=init.org=): one TOML table per template, with =key=, =name=, =file=, optional =headline=, =template=. Defaults shipped are the classic =t= (Task), =s= (Scheduled Task), =l= (Link/Bookmark).
+2. The modeline Capture button or =M-x org-capture= opens a minibuffer picker (fuzzy filter, RET runs the template; a template's =key= is an identifier in config, not a keybinding, and the picker shows no key hints); =capture_expand= runs the core expander.
+3. Unanswered prompt occurrences (=Expanded.prompts=, each with a stable per-occurrence key) are asked one by one in the minibuffer (=PendingCapture= in the app), answers are stored in =CaptureCtx.prompt_answers= keyed by that occurrence key, and the template is re-expanded.
+4. =capture_add= (service) inserts the expanded text into the target file: under =headline= as its last child (headline created at EOF if absent, entries re-leveled to its level + 1, exactly one blank line before a heading entry), or at EOF when no headline is configured. The file is then opened with the caret at the =%?= position (=Expanded.cursor=).
 
 * Context actually supplied by the app (=capture_ctx=)
 
-Snapshot taken once when capture launches; prompt re-expansions
-reuse the same snapshot (kill ring / clipboard do not move under
-the template while it is being filled in).
+Snapshot taken once when capture launches; prompt re-expansions reuse the same snapshot (kill ring / clipboard do not move under the template while it is being filled in).
 
 | Field   | Value in the GUI today                            |
 |---------+---------------------------------------------------|
@@ -47,17 +28,11 @@ the template while it is being filled in).
 | =property_completions= | property names written in the current buffer (=%^{PROP}p=) |
 | =files=   | %[file] contents preloaded by the service        |
 
-The link context is the GUI subset of Emacs =org-store-link=
-(link under the caret in an Org buffer). Emacs can also store
-links from non-Org buffers and message modes; those sources do
-not exist here, so the escapes error (fail-fast) when there is
-no link at point.
+The link context is the GUI subset of Emacs =org-store-link= (link under the caret in an Org buffer). Emacs can also store links from non-Org buffers and message modes; those sources do not exist here, so the escapes error (fail-fast) when there is no link at point.
 
 * Escape reference
 
-Categories: *compatible* = same meaning as Emacs Org;
-*deviation* = conscious Org Paper difference; *unsupported* =
-errors in v1.
+Categories: *compatible* = same meaning as Emacs Org; *deviation* = conscious Org Paper difference; *unsupported* = errors in v1.
 
 | Escape                  | Meaning                                            | Category / notes                     |
 |-------------------------+----------------------------------------------------+--------------------------------------|
@@ -93,58 +68,27 @@ errors in v1.
 
 Deviations and quirks in the partial rows:
 
-- Expansion is a single pass over the template; inserted values
-  (prompt answers, %i, %[file] contents, annotations) are never
-  rescanned, so escapes inside them stay literal. Prompt
-  occurrences are numbered in template order; identically
-  labelled prompts are asked separately and answered
-  positionally (=prompt#N:label= keys), never deduplicated.
-- =%<fmt>=: seconds (%S) are always "00" — the core datetime
-  models HH:MM only. Unknown format codes are copied literally.
-- =%[file]= paths: absolute and =~/= always resolve; relative
-  paths resolve against the directory of the buffer capture was
-  invoked from (=base_dir=, the GUI analogue of Emacs
-  =default-directory=), and error when there is none. A missing
-  or unreadable file aborts the whole capture.
-- =%:keyword= keys are the limited link-at-point set above;
-  type-specific properties (bbdb =%:name=, info =%:node=, w3m
-  =%:url=, …) have no context source here and error.
-- Date prompts: an explicitly empty answer inserts empty text,
-  not the default.
+- Expansion is a single pass over the template; inserted values (prompt answers, %i, %[file] contents, annotations) are never rescanned, so escapes inside them stay literal. Prompt occurrences are numbered in template order; identically labelled prompts are asked separately and answered positionally (=prompt#N:label= keys), never deduplicated.
+- =%<fmt>=: seconds (%S) are always "00" — the core datetime models HH:MM only. Unknown format codes are copied literally.
+- =%[file]= paths: absolute and =~/= always resolve; relative paths resolve against the directory of the buffer capture was  invoked from (=base_dir=, the GUI analogue of Emacs =default-directory=), and error when there is none. A missing or unreadable file aborts the whole capture.
+- =%:keyword= keys are the limited link-at-point set above; type-specific properties (bbdb =%:name=, info =%:node=, w3m =%:url=, …) have no context source here and error.
+- Date prompts: an explicitly empty answer inserts empty text, not the default.
 
-Any unsupported or unknown escape fails the whole capture with
-an error shown in the status line. Unterminated =%<…=,
-=%^{…=, =%[…=, =%:= and malformed =%\= likewise error. There
-is no partial insertion.
+Any unsupported or unknown escape fails the whole capture with an error shown in the status line. Unterminated =%<...=, =%^{...=, =%[...=, =%:= and malformed =%\= likewise error. There is no partial insertion.
 
 * The three former gaps, resolved
 
 *** =%[file]= — done (service preload)
 
-The core stays pure: the service scans the template for
-=%[…]=, reads each file (relative to =ctx.base_dir=), and
-hands the contents to the expander in =ctx.files=. Missing
-files and missing base directories are whole-capture errors.
-The one conscious deviation from Emacs is the verbatim,
-no-rescan insertion above.
+The core stays pure: the service scans the template for =%[...]=, reads each file (relative to =ctx.base_dir=), and hands the contents to the expander in =ctx.files=. Missing files and missing base directories are whole-capture errors. The one conscious deviation from Emacs is the verbatim, no-rescan insertion above.
 
 *** =%:keyword= — done, limited set
 
-Implemented over the link-at-point context only: =link=,
-=description=, =annotation=. Unknown keys error (fail-fast,
-never an empty substitution). Type-specific contexts (bbdb,
-gnus, info, w3m, org-protocol beyond the generic triple) would
-need their own context sources first.
+Implemented over the link-at-point context only: =link=, =description=, =annotation=. Unknown keys error (fail-fast, never an empty substitution). Type-specific contexts (bbdb, gnus, info, w3m, org-protocol beyond the generic triple) would need their own context sources first.
 
 *** =%(sexp)= — refused in v1 (policy)
 
-Emacs evaluates arbitrary Elisp after =%[file]= insertion. We
-have no Elisp engine and a standing policy of never executing
-code (table formulas reject Elisp/Calc, =elisp:=/=shell:= links
-are refused), for both safety and dependency reasons. This is a
-conscious deviation, recorded as such — not an allowlist subset
-and not a pending feature. =%k=/%K= are likewise unsupported
-until Org Paper has global active-clock state.
+Emacs evaluates arbitrary Elisp after =%[file]= insertion. We have no Elisp engine and a standing policy of never executing code (table formulas reject Elisp/Calc, =elisp:=/=shell:= links are refused), for both safety and dependency reasons. This is a conscious deviation, recorded as such — not an allowlist subset and not a pending feature. =%k=/%K= are likewise unsupported until Org Paper has global active-clock state.
 
 * Examples
 
@@ -158,8 +102,7 @@ headline = "Tasks"
 template = "* TODO %^{Task title}\n:PROPERTIES:\n:CREATED: %U\n:END:\n%?"
 #+end_example
 
-Expanding =t= with a selection "call dentist" and answer
-"Book plumber":
+Expanding =t= with a selection "call dentist" and answer "Book plumber":
 
 #+begin_example
 ,* TODO Book plumber
@@ -173,11 +116,10 @@ A template that still fails (whole capture errors, nothing inserted):
 
 #+begin_example
 ,* TODO Review %[~/org/templates/review.org] %(org-id-new)
-#+end_example
 ;; %(sexp) is refused by policy even though %[file] now works.
+#+end_example
 
-The same template without the sexp expands %[file] to the
-preloaded contents, verbatim:
+The same template without the sexp expands %[file] to the preloaded contents, verbatim:
 
 #+begin_example
 ,* TODO Review <contents of review.org>

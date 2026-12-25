@@ -3,16 +3,9 @@
 #+options: toc:nil num:nil
 #+snapshot_date: 2026-12-25
 
-This file is the reference for what the core agenda queries do and do
-not do. It describes =orgpaper-core/src/agenda.rs= (the query engine)
-plus the thin mapping the service layer adds on top of it
-(=AgendaHit= in =orgpaper-service=). The application-side panel that
-consumes these views lives in the =orgpaper= repository
-(=docs/agenda.org= there).
+This file is the reference for what the core agenda queries do and do not do. It describes =orgpaper-core/src/agenda.rs= (the query engine) plus the thin mapping the service layer adds on top of it (=AgendaHit= in =orgpaper-service=). The application-side panel that consumes these views lives in the =orgpaper= repository (=docs/agenda.org= there).
 
-The unit tests in =agenda.rs= are the
-executable oracle; if this file and the tests disagree, trust the
-tests and fix this file.
+The unit tests in =agenda.rs= are the executable oracle; if this file and the tests disagree, trust the tests and fix this file.
 
 * Where the views come from
 
@@ -26,51 +19,19 @@ The views are the =AgendaView= enum (agenda.rs):
 | =Search { todo_only, show_done }= | flat matcher hits           | dispatcher =m=/=M=   |
 | =Upcoming { days }=   | next occurrence per entry in window     | custom commands      |
 
-=Span{7}= is the former =Week=; =Span= with =AgendaSpan::anchored=
-gives day/week/fortnight/month/year spans (the =agenda_span=
-config key; custom and month/year anchors start on Monday, the
-1st and January 1st). =Search= has =todo_only= and =show_done=
-switches; the FTS body search of the dispatcher =s=/=S= views is
-service-side, not a core view. =Today= feeds only the modeline text
-"Agenda N today · M overdue" (=workspace.rs= =refresh_stats=).
-=Anytime=, =Someday= and =Logbook= remain unimplemented; see "Not
-implemented" below.
+=Span{7}= is the former =Week=; =Span= with =AgendaSpan::anchored= gives day/week/fortnight/month/year spans (the =agenda_span= config key; custom and month/year anchors start on Monday, the 1st and January 1st). =Search= has =todo_only= and =show_done= switches; the FTS body search of the dispatcher =s=/=S= views is service-side, not a core view. =Today= feeds only the modeline text "Agenda N today · M overdue" (=workspace.rs= =refresh_stats=). =Anytime=, =Someday= and =Logbook= remain unimplemented; see "Not implemented" below.
 
 * Matchers
 
-=AgendaMatcher::compile= (matcher.rs) parses the Emacs matching
-expression: OR of AND clauses, signed tag terms tested against the
-inherited =tags_all=, ={regexp}= tag patterns, =/regexp/= headline
-terms, property comparisons (=KEY<op>value=, =KEY="str"=,
-=KEY={regexp}=, starred operators; special keys =TODO=,
-=PRIORITY=, =LEVEL=, =EFFORT= by duration, =SCHEDULED=/
-=DEADLINE= by date), and the legacy =/TODOEXPR= suffix. The
-optional matcher argument of =agenda()= filters entries before
-occurrence generation, so grouping, dedup and warnings all operate
-on the matched set. Regexps are Emacs syntax, translated in memory
-to the =regex= crate (=src/regexp.rs=; linear time, ASCII classes);
-unsupported constructs (backreferences, word-edge anchors) fall
-back to a literal search with a warning. One deliberate deviation:
-=Effort= compares as a duration (=Effort>1:00=), where Emacs reads
-=string-to-number=.
+=AgendaMatcher::compile= (matcher.rs) parses the Emacs matching expression: OR of AND clauses, signed tag terms tested against the inherited =tags_all=, ={regexp}= tag patterns, =/regexp/= headline terms, property comparisons (=KEY<op>value=, =KEY="str"=, =KEY={regexp}=, starred operators; special keys =TODO=, =PRIORITY=, =LEVEL=, =EFFORT= by duration, =SCHEDULED= / =DEADLINE= by date), and the legacy =/TODOEXPR= suffix. The optional matcher argument of =agenda()= filters entries before occurrence generation, so grouping, dedup and warnings all operate on the matched set. Regexps are Emacs syntax, translated in memory to the =regex= crate (=src/regexp.rs=; linear time, ASCII classes); unsupported constructs (backreferences, word-edge anchors) fall back to a literal search with a warning. One deliberate deviation: =Effort= compares as a duration (=Effort>1:00=), where Emacs reads =string-to-number=.
 
 * Common rules for all views
 
-- *Commented entries never appear*, including children of a
-  =COMMENT= heading (=is_effectively_commented= walks ancestors).
-- *Sorting*: by date, then effective priority rank (numeric
-  cookies sort before letters: rank = the numeric value, so [#0]
-  precedes [#A]), then file path, then byte offset.
-- *Occurrences* are generated arithmetically from the base date
-  (day/week steps jump straight to the window; month/year step in
-  months; hour steps in absolute hours), capped at
-  =MAX_OCCURRENCE_ITERATIONS = 400= steps generated per timestamp
-  per query (the generation jumps near the window first, so the cap
-  bounds the *work per query*, not the reachable date range).
-- *DONE entries* appear only on their *exact* occurrence date
-  (scheduled/deadline carry-over does not apply to them).
-- *Deadline prewarnings*: =deadline_warning_days= (default 14)
-  controls how early an upcoming deadline becomes visible.
+- *Commented entries never appear*, including children of a =COMMENT= heading (=is_effectively_commented= walks ancestors).
+- *Sorting*: by date, then effective priority rank (numeric cookies sort before letters: rank = the numeric value, so [#0] precedes [#A]), then file path, then byte offset.
+- *Occurrences* are generated arithmetically from the base date (day/week steps jump straight to the window; month/year step in months; hour steps in absolute hours), capped at =MAX_OCCURRENCE_ITERATIONS = 400= steps generated per timestamp per query (the generation jumps near the window first, so the cap bounds the *work per query*, not the reachable date range).
+- *DONE entries* appear only on their *exact* occurrence date (scheduled/deadline carry-over does not apply to them).
+- *Deadline prewarnings*: =deadline_warning_days= (default 14) controls how early an upcoming deadline becomes visible.
 
 * Per-view behavior
 
@@ -78,16 +39,8 @@ back to a literal search with a warning. One deliberate deviation:
 
 For each live entry:
 
-- =SCHEDULED= shows its latest occurrence on/before today (overdue
-  carries over without bound - Emacs =org-scheduled-past-days=
-  default 10000, we do not cap it), unless a delay hides it:
-  =-Nd= hides occurrences until the date is N days old; =--Nd=
-  applies only to the *first* occurrence and is nullified once a
-  repeater has fired (org-agenda-get-scheduled rules).
-- =DEADLINE= without repeater shows when the date is <= today, or
-  within the warning window. With a repeater: shows the next
-  occurrence if it is within the warning window, else the latest
-  past occurrence (so an overdue repeating deadline stays visible).
+- =SCHEDULED= shows its latest occurrence on/before today (overdue carries over without bound - Emacs =org-scheduled-past-days= default 10000, we do not cap it), unless a delay hides it: =-Nd= hides occurrences until the date is N days old; =--Nd= applies only to the *first* occurrence and is nullified once a repeater has fired (org-agenda-get-scheduled rules).
+- =DEADLINE= without repeater shows when the date is <= today, or within the warning window. With a repeater: shows the next occurrence if it is within the warning window, else the latest past occurrence (so an overdue repeating deadline stays visible).
 
 Example (today = 2026-12-15):
 
@@ -96,83 +49,41 @@ Example (today = 2026-12-15):
 SCHEDULED: <2026-12-15 Tue> DEADLINE: <2026-12-15 Tue>
 #+end_example
 
-Without dedup this entry would produce two Today rows, as Emacs
-does. With dedup (default, see below) it produces one row, kind
-=Deadline=.
+Without dedup this entry would produce two Today rows, as Emacs does. With dedup (default, see below) it produces one row, kind =Deadline=.
 
 *** Span { start, days }
 
-The panel view. =days= days starting at =start= (the week view
-passes the Monday of the displayed week with =days = 7=):
+The panel view. =days= days starting at =start= (the week view passes the Monday of the displayed week with =days = 7=):
 
-- =SCHEDULED= occurrences inside the span; an overdue scheduled
-  entry carries onto the *first* day of the span (unless DONE).
-- =DEADLINE= occurrences inside the span *plus warning appearances*
-  on each day from =date - warning_days= to =date - 1= (rendered as
-  "In N d.:" - see the service label mapping below). Occurrences up
-  to =warning_days= past the span end are considered so warnings
-  landing inside the span are generated.
-- *Repeater scope*: =future_repeats= (=all= default, =next=, =none=;
-  the Emacs =org-agenda-show-future-repeats=) filters whether future
-  occurrences of repeating timestamps enter the span. Applies to
-  =Span= and =Upcoming=.
-- *Body timestamps* (plain active timestamps in the entry's own
-  section, e.g. an =Event= heading followed by a timestamp line)
-  appear as =AgendaKind::Timestamp= events, repeater-aware.
-- Kind collisions on the same entry+date are always collapsed
-  (deadline > scheduled > timestamp), regardless of the dedup
-  config - the calendar grid is one cell per entry per day.
+- =SCHEDULED= occurrences inside the span; an overdue scheduled entry carries onto the *first* day of the span (unless DONE).
+- =DEADLINE= occurrences inside the span *plus warning appearances* on each day from =date - warning_days= to =date - 1= (rendered as "In N d.:" - see the service label mapping below). Occurrences up to =warning_days= past the span end are considered so warnings landing inside the span are generated.
+- *Repeater scope*: =future_repeats= (=all= default, =next=, =none=; the Emacs =org-agenda-show-future-repeats=) filters whether future occurrences of repeating timestamps enter the span. Applies to =Span= and =Upcoming=.
+- *Body timestamps* (plain active timestamps in the entry's own section, e.g. an =Event= heading followed by a timestamp line) appear as =AgendaKind::Timestamp= events, repeater-aware.
+- Kind collisions on the same entry+date are always collapsed (deadline > scheduled > timestamp), regardless of the dedup config - the calendar grid is one cell per entry per day.
 
 *** All
 
-Flat TODO list (kind =Todo=, date = today; DONE entries and entries
-without a TODO keyword are excluded): every live TODO entry,
-dated or not.
+Flat TODO list (kind =Todo=, date = today; DONE entries and entries without a TODO keyword are excluded): every live TODO entry, dated or not.
 
 * The dedup deviation (what was that about?)
 
-Emacs shows a scheduled *and* a deadline line for the same entry in
-the agenda; two lines for one task is considered noise here.
-=config.agenda_dedup= (default *true*, Emacs default is off) turns
-that collapsing on. Precisely, =dedup()= in agenda.rs does two
-passes:
+Emacs shows a scheduled *and* a deadline line for the same entry in the agenda; two lines for one task is considered noise here. =config.agenda_dedup= (default *true*, Emacs default is off) turns that collapsing on. Precisely, =dedup()= in agenda.rs does two passes:
 
-1. Collapse per (entry, date): keep one item, preferring
-   Deadline > Scheduled > Todo > Timestamp.
-2. Collapse per entry: keep only the earliest remaining item
-   (date, then kind rank). So in =Today= an entry appears
-   *at most once*, even if its SCHEDULED occurrence is overdue
-   and its DEADLINE is upcoming: the earlier date wins (ties:
-   deadline).
+1. Collapse per (entry, date): keep one item, preferring Deadline > Scheduled > Todo > Timestamp.
+2. Collapse per entry: keep only the earliest remaining item (date, then kind rank). So in =Today= an entry appears *at most once*, even if its SCHEDULED occurrence is overdue and its DEADLINE is upcoming: the earlier date wins (ties: deadline).
 
-Scope per view: =Today= applies both passes when the config is on;
-=Span= always collapses per (entry, date), config or not;
-=Upcoming= always collapses per entry (one row per entry, by
-construction).
+Scope per view: =Today= applies both passes when the config is on; =Span= always collapses per (entry, date), config or not; =Upcoming= always collapses per entry (one row per entry, by construction).
 
-Set =agenda_dedup = false= in =init.org= to get Emacs-style
-separate Scheduled/Deadline lines.
+Set =agenda_dedup = false= in =init.org= to get Emacs-style separate Scheduled/Deadline lines.
 
 * What the service layer adds (AgendaHit)
 
-The core returns =(entry index, kind, date)= triples. The service
-(=service.rs= =agenda()=) enriches them for display:
+The core returns =(entry index, kind, date)= triples. The service (=service.rs= =agenda()=) enriches them for display:
 
-- *Category*: deepest ancestor's (or own) =:CATEGORY:= property,
-  else the file's =#+CATEGORY:=, else the file stem.
-- *Time label*: =HH:MM= or =HH:MM-HH:MM= from the relevant
-  timestamp (for body-timestamp events, the first body timestamp
-  whose date matches or that repeats). Taken from the *first
-  matching occurrence only* - multi-day/range subtleties are not
-  displayed (see DEFERRED.org in the app repo).
-- *Label*: =Deadline:= / =In N d.:= (warning appearance),
-  =Scheduled:= / =Sched.:= (carried-over scheduled), =Sched. Nx:=
-  (the Nth firing of a repeater), =Day k/N= (multi-day range
-  events).
-- *File filter*: when =agenda_files= is configured (default
-  =inbox.org=, =agenda.org=), only entries from those files are
-  returned. This filter applies *after* the core query, so counts
-  and lists stay consistent.
+- *Category*: deepest ancestor's (or own) =:CATEGORY:= property, else the file's =#+CATEGORY:=, else the file stem.
+- *Time label*: =HH:MM= or =HH:MM-HH:MM= from the relevant timestamp (for body-timestamp events, the first body timestamp whose date matches or that repeats). Taken from the *first matching occurrence only* - multi-day/range subtleties are not displayed (see DEFERRED.org in the app repo).
+- *Label*: =Deadline:= / =In N d.:= (warning appearance), =Scheduled:= / =Sched.:= (carried-over scheduled), =Sched. Nx:= (the Nth firing of a repeater), =Day k/N= (multi-day range events).
+- *File filter*: when =agenda_files= is configured (default =inbox.org=, =agenda.org=), only entries from those files are returned. This filter applies *after* the core query, so counts and lists stay consistent.
 
 * Not implemented (vs. Emacs agenda)
 
@@ -194,8 +105,7 @@ The core returns =(entry index, kind, date)= triples. The service
 | =Sched. Nx:= repeater counts                 | done        | scheduled repeaters                             |
 | Per-group sorting/grouping options         | missing     | single sort rule (above)                      |
 
-Desired example once implemented (custom command would look like the
-Emacs one - shown here only as the target shape):
+Desired example once implemented (custom command would look like the Emacs one - shown here only as the target shape):
 
 #+begin_example
 ,* TODO Ship it :work:

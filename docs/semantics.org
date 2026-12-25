@@ -3,17 +3,11 @@
 #+options: toc:nil num:nil
 #+snapshot_date: 2026-12-25
 
-Reference for =model.rs=, =ops.rs=, =config.rs= - the domain layer
-between the orgcst tree and everything else. The parser knows all of
-Org syntax; the core deliberately reduces a document to *headings
-and their task metadata*, because agenda/ops only need that. This
-file records the reduction, so "the parser supports X, why doesn't
-Y?" questions have one answer.
+Reference for =model.rs=, =ops.rs=, =config.rs= - the domain layer between the orgcst tree and everything else. The parser knows all of Org syntax; the core deliberately reduces a document to *headings and their task metadata*, because agenda/ops only need that. This file records the reduction, so "the parser supports X, why doesn't Y?" questions have one answer.
 
 * The Entry model (=model.rs=)
 
-=extract_entries= walks =doc.tasks()= (headings *and* inline
-tasks) and reduces each to owned plain data:
+=extract_entries= walks =doc.tasks()= (headings *and* inline tasks) and reduces each to owned plain data:
 
 | Field                                  | Source                              | Notes                                                                                   |
 |----------------------------------------+-------------------------------------+-----------------------------------------------------------------------------------------|
@@ -30,47 +24,19 @@ tasks) and reduces each to owned plain data:
 | =doc_priority_default=                   | document =#+PRIORITIES:= line       | effective default for cookie-less entries, ahead of config                               |
 | =running_clock=                          | open =CLOCK:= line in the entry     | =None= means no clock is running; =clock_in= closes any running clock first              |
 
-Everything that is not a heading task - paragraphs, lists,
-footnotes, quote/verse/special blocks, tables as structures,
-drawers other than PROPERTIES - does not enter the model at all.
-Table cells are reached only through =table.rs= grids when an
-operation targets a table (see =docs/table.org=).
+Everything that is not a heading task - paragraphs, lists, footnotes, quote/verse/special blocks, tables as structures, drawers other than PROPERTIES - does not enter the model at all. Table cells are reached only through =table.rs= grids when an operation targets a table (see =docs/table.org=).
 
-Local and inherited properties are kept in separate fields:
-=Entry.properties= is the local drawer, =Entry.properties_inherited=
-carries what orgcst's inheritance walk produces (parent drawers,
-=#+PROPERTY:= file defaults, =KEY+= accumulation). The joins read
-like =org-entry-get=: =effective_property(key)= checks local first,
-then inherited, and =effective_effort()= returns the joined =Effort=
-so a parent's effort applies to children and the matcher compares
-it. Writing stays local by design: =set_property= only ever touches
-the entry's own drawer. What is still missing is UI: the inspector
-does not offer =Effort_ALL= completion values (DEFERRED.org in the
-app repo).
+Local and inherited properties are kept in separate fields: =Entry.properties= is the local drawer, =Entry.properties_inherited= carries what orgcst's inheritance walk produces (parent drawers, =#+PROPERTY:= file defaults, =KEY+= accumulation). The joins read like =org-entry-get=: =effective_property(key)= checks local first, then inherited, and =effective_effort()= returns the joined =Effort= so a parent's effort applies to children and the matcher compares it. Writing stays local by design: =set_property= only ever touches the entry's own drawer. What is still missing is UI: the inspector does not offer =Effort_ALL= completion values (DEFERRED.org in the app repo).
 
 * Timestamps (=TimestampData=)
 
-Reduced from orgcst timestamps: start date/time, range end
-(each =<d1>--<d2>= pair and =HH:MM-HH:MM= shorthand), active flag,
-repeater (+, ++ or .+ with value/unit, habit =/MAX= kept for
-lossless round-trip), delay (=-= all occurrences / =--= first
-only, converted to days by unit: hour -> 0, day, week, month,
-year).
+Reduced from orgcst timestamps: start date/time, range end (each =<d1>--<d2>= pair and =HH:MM-HH:MM= shorthand), active flag, repeater (=+=, =++= or =.+= with value/unit, habit =/MAX= kept  lossless round-trip), delay (=-= all occurrences / =--= first only, converted to days by unit: hour -> 0, day, week, month, year).
 
-*Diary timestamps are dropped.* =TimestampShape::Diary=
-(=<%%(diary-float ...)> =) has no calendar date to reduce;
-=from_org= returns =None= for them and =to_input= always writes
-=diary_sexp: None=. So diary entries never reach the agenda, the
-index, or timestamp chips. orgcst itself parses and locates them
-fine - this is a core-model limitation, tracked in the app repo's
-DEFERRED.org. Supporting them needs occurrence *evaluation* of the
-sexp (or a safe subset), which is the same architectural wall as
-capture =%(sexp)=: see =docs/capture.org=.
+*Diary timestamps are dropped.* =TimestampShape::Diary= (~<%%(diary-float ...)>~) has no calendar date to reduce; =from_org= returns =None= for them and =to_input= always writes =diary_sexp: None=. So diary entries never reach the agenda, the index, or timestamp chips. orgcst itself parses and locates them fine - this is a core-model limitation, tracked in the app repo's DEFERRED.org. Supporting them needs occurrence *evaluation* of the sexp (or a safe subset), which is the same architectural wall as capture =%(sexp)=: see =docs/capture.org=.
 
 * Editing operations (=ops.rs=)
 
-Each operation is =text -> Edited { text, edits }= (line-granular
-diffs are computed for the editor, but the text is authoritative):
+Each operation is =text -> Edited { text, edits }= (line-granular diffs are computed for the editor, but the text is authoritative):
 
 | Operation                                    | Org semantics implemented                                                  |
 |----------------------------------------------+----------------------------------------------------------------------------|
@@ -90,34 +56,17 @@ diffs are computed for the editor, but the text is authoritative):
 | =archive_subtree=                              | uses =#+ARCHIVE:= location (orgcst fact) or default                        |
 | =has_running_clock=                            | whether the entry carries an open CLOCK line                               |
 
-Repeater flip in detail: marking an entry done whose
-SCHEDULED or DEADLINE repeats shifts the date by the repeater
-(+ from the written date, ++ to catch up to after today,
-.+ restart from today), returns the state to the head of its
-sequence (last state for =#+TYP_TODO:= sequences), removes
-=CLOSED:=, drops a non-repeating SCHEDULED, and stamps
-=LAST_REPEAT:= when =log_repeat= is on.
+Repeater flip in detail: marking an entry done whose SCHEDULED or DEADLINE repeats shifts the date by the repeater (=+= from the written date, =++= to catch up to after today, =.+= restart from today), returns the state to the head of its sequence (last state for =#+TYP_TODO:= sequences), removes =CLOSED:=, drops a non-repeating SCHEDULED, and stamps =LAST_REPEAT:= when =log_repeat= is on.
 
 Semantics *not* implemented in ops:
 
-- *Log view*: the note lines are written and =state_log_lines=
-  parses them back, but no agenda log view reads them yet
-  (DEFERRED.org in the app repo).
-- *Effort editing*: =effective_effort()= joins inherited and local
-  =Effort= and the matcher compares it as a duration, but no op sets
-  or edits an effort estimate.
-- Clock *resolution* (clocked-in time display beyond the elapsed
-  chip), refiling rules beyond the app's own commands.
+- *Log view*: the note lines are written and =state_log_lines= parses them back, but no agenda log view reads them yet (DEFERRED.org in the app repo).
+- *Effort editing*: =effective_effort()= joins inherited and local =Effort= and the matcher compares it as a duration, but no op sets or edits an effort estimate.
+- Clock *resolution* (clocked-in time display beyond the elapsed chip), refiling rules beyond the app's own commands.
 
 * File settings: who interprets =#+KEY:=
 
-orgcst types the *notation* of a few declarations (TODO sequences
-with fast keys and @/! markers, PRIORITIES range, TAGS groups,
-FILETAGS, PROPERTY lines, MACRO definitions, LINK abbreviations)
-and reads them off the tree on demand; the tree only *changes
-shape* for TODO vocabulary and link types (parse-time config).
-Whether a setting *does* anything is the caller's business.
-Current state across core+app:
+orgcst types the *notation* of a few declarations (TODO sequences with fast keys and @/! markers, PRIORITIES range, TAGS groups, FILETAGS, PROPERTY lines, MACRO definitions, LINK abbreviations) and reads them off the tree on demand; the tree only *changes shape* for TODO vocabulary and link types (parse-time config). Whether a setting *does* anything is the caller's business. Current state across core+app:
 
 | Keyword                                         | Parsed by orgcst            | Interpreted here                                                                             |
 |-------------------------------------------------+-----------------------------+----------------------------------------------------------------------------------------------|
@@ -142,37 +91,10 @@ Current state across core+app:
 
 * Spell checking (=spell.rs=)
 
-Tokenizes maximal letter runs in any script — script never picks
-the language, so mixed-script words are checked whole against the
-buffer's active dictionaries (apostrophes between letters don't
-split). Which languages apply is resolved purely in core
-(=LanguageId=, =resolve_requested=, =resolve_against_available=):
-buffer override > file settings (=#+SPELL_LANGUAGES:= >
-=jinx-languages= > =ispell-local-dictionary= > =#+LANGUAGE:=,
-Local Variables read as static text) > user defaults; bare codes
-match the single available dictionary of that language.
-Exclusion ranges are taken from the orgcst tree: src/example/
-comment block interiors, link ranges, timestamps, clock lines,
-=#+KEY:= lines, drawers, and =code= / =verbatim= markup.
-Checking itself is behind the =SpellChecker= trait (hunspell and
-the per-language personal dictionaries live in the service). Not Org semantics per se; listed here because the
-exclusions are only as complete as the modeled constructs - e.g.
-generic drawers are excluded, but property drawers are a separate
-node kind and are not in the exclusion list, so their
-=:KEY: value= lines are spellchecked as body text.
+Tokenizes maximal letter runs in any script — script never picks the language, so mixed-script words are checked whole against the buffer's active dictionaries (apostrophes between letters don't split). Which languages apply is resolved purely in core (=LanguageId=, =resolve_requested=, =resolve_against_available=): buffer override > file settings (=#+SPELL_LANGUAGES:= > =jinx-languages= > =ispell-local-dictionary= > =#+LANGUAGE:=, Local Variables read as static text) > user defaults; bare codes match the single available dictionary of that language. Exclusion ranges are taken from the orgcst tree: src/example/ comment block interiors, link ranges, timestamps, clock lines, =#+KEY:= lines, drawers, and =code= / =verbatim= markup. Checking itself is behind the =SpellChecker= trait (hunspell and the per-language personal dictionaries live in the service). Not Org semantics per se; listed here because the exclusions are only as complete as the modeled constructs - e.g. generic drawers are excluded, but property drawers are a separate node kind and are not in the exclusion list, so their =:KEY: value= lines are spellchecked as body text.
 
 * The orgcst boundary (what we consciously do not reimplement)
 
-- *Export* (HTML/LaTeX/...) - absent entirely, non-goal v1. This
-  makes export blocks, =@@backend:...@@= snippets, =#+HTML_BEGIN:=,
-  OPTIONS =p:t= and smart punctuation display-only: export blocks
-  and snippets render as raw highlighted/muted text with a backend
-  chip; nothing is exported. Caption machinery is consumed only
-  for the editor's image caption.
-- *Babel execution* - src blocks, inline src/calls, =#+call:=,
-  =#+header:=, dynamic blocks (=#+begin:=) are parsed, editable
-  and displayed (language/callee chips, highlighted bodies);
-  nothing evaluates them, refreshes results drawers, or
-  regenerates clocktables.
-- *Elisp/Calc execution* - refused uniformly (links, formulas,
-  capture). This is a security posture, not missing plumbing.
+- *Export* (HTML/LaTeX/...) - absent entirely, non-goal v1. This makes export blocks, =@@backend:...@@= snippets, =#+HTML_BEGIN:=, OPTIONS =p:t= and smart punctuation display-only: export blocks and snippets render as raw highlighted/muted text with a backend chip; nothing is exported. Caption machinery is consumed only for the editor's image caption.
+- *Babel execution* - src blocks, inline src/calls, =#+call:=, =#+header:=, dynamic blocks (=#+begin:=) are parsed, editable and displayed (language/callee chips, highlighted bodies); nothing evaluates them, refreshes results drawers, or regenerates clocktables.
+- *Elisp/Calc execution* - refused uniformly (links, formulas, capture). This is a security posture, not missing plumbing.

@@ -3,31 +3,16 @@
 #+options: toc:nil num:nil
 #+snapshot_date: 2026-12-25
 
-Reference for =orgpaper-core/src/table.rs=: the grid model, alignment,
-structural operations, and the safe =#+TBLFM:= formula DSL.
+Reference for =orgpaper-core/src/table.rs=: the grid model, alignment, structural operations, and the safe =#+TBLFM:= formula DSL.
 
 Tests in =table.rs= are the oracle.
 
 * Alignment and the grid
 
-- =align_table= rewrites a table in canonical Emacs form: separator
-  rows recomputed from column widths, numeric-rich columns
-  right-aligned, strings left-aligned, header row (the row above the
-  first rule) left-aligned. Column cookies in the separator row -
-  =<l>=, =<c>=, =<r>=, with optional width =<r10>= - are honored by
-  the *editor widget* when it lays the table out; =align_table=
-  itself keeps the cookie text in the separator.
-- The editor widget always renders aligned widths from the stored
-  text *without rewriting the source* ("no align pass" on cell
-  edits); =align_table= runs inside core structural operations
-  (insert/delete row/column, recalc) and writes canonical padding
-  back to disk.
-- A =|=: inside cell text is written as the =\vert{}= entity
-  (=escape_cell=). =\|= is *not* an Org escape and is not treated
-  as one.
-- table.el grids (=+-+= frames) are not tables here at all - the
-  orgcst parser deliberately does not recognize them (diverge
-  =D-table-el= in orgcst).
+- =align_table= rewrites a table in canonical Emacs form: separator rows recomputed from column widths, numeric-rich columns right-aligned, strings left-aligned, header row (the row above the first rule) left-aligned. Column cookies in the separator row - =<l>=, =<c>=, =<r>=, with optional width =<r10>= - are honored by the *editor widget* when it lays the table out; =align_table= itself keeps the cookie text in the separator.
+- The editor widget always renders aligned widths from the stored text *without rewriting the source* ("no align pass" on cell edits); =align_table= runs inside core structural operations (insert/delete row/column, recalc) and writes canonical padding back to disk.
+- A =|=: inside cell text is written as the =\vert{}= entity (=escape_cell=). =\|= is *not* an Org escape and is not treated as one.
+- table.el grids (=+-+= frames) are not tables here at all - the orgcst parser deliberately does not recognize them (diverge =D-table-el= in orgcst).
 
 * Recalculation pipeline (=recalc_table=)
 
@@ -35,87 +20,27 @@ Recalculation is a pure text -> text operation over one table:
 
 1. *In-cell formulas first*, scanned top-to-bottom, left-to-right:
    - =expr= - field formula for that cell;
-   - =:=expr= - column formula: the expression is evaluated for
-     every data row below the first rule (special marker rows
-     excluded) and written into *this* column.
-   Writes are applied immediately, so later formulas see fresh
-   values (top-down propagation, like Emacs).
-2. *=#+TBLFM:= assignments next*, in written order, same
-   immediate-visibility rule. All =#+TBLFM:= lines directly after
-   the table are concatenated with =;=. Assignments are split on
-   =;= and =::= at parenthesis depth 0.
-3. *Write-back* through orgcst =SetTableCell= operations (one per
-   changed cell, with pipe escaping), then a final =align_table=.
+   - =:=expr= - column formula: the expression is evaluated for every data row below the first rule (special marker rows excluded) and written into *this* column. Writes are applied immediately, so later formulas see fresh values (top-down propagation, like Emacs).
+2. *=#+TBLFM:= assignments next*, in written order, same immediate-visibility rule. All =#+TBLFM:= lines directly after the table are concatenated with =;=. Assignments are split on =;= and =::= at parenthesis depth 0.
+3. *Write-back* through orgcst =SetTableCell= operations (one per changed cell, with pipe escaping), then a final =align_table=.
 
 Error policy (two distinct kinds - this matters):
 
-- *Runtime errors* (division by zero, non-number in arithmetic,
-  unknown name/function, out-of-range reference) do *not* abort:
-  the cell gets =#ERROR= and a warning string is collected in
-  =RecalcOutcome.warnings= (the UI shows them in the status line).
-- *Syntax errors in =#+TBLFM:=* (unparsable assignment, Elisp
-  ='(...)=, Calc =:...=, unsupported LHS form) abort the whole recalc
-  with =Err= and *write nothing*.
+- *Runtime errors* (division by zero, non-number in arithmetic, unknown name/function, out-of-range reference) do *not* abort: the cell gets =#ERROR= and a warning string is collected in =RecalcOutcome.warnings= (the UI shows them in the status line).
+- *Syntax errors in =#+TBLFM:=* (unparsable assignment, Elisp ='(...)=, Calc =:...=, unsupported LHS form) abort the whole recalc with =Err= and *write nothing*.
 
-*Triggering.* =recalc_with_scope= takes a =RecalcScope=:
-=Table= (the original whole-table pipeline above), =Row(addr_row)=
-(only formulas targeting that row: field formulas in it, column
-formulas evaluated for it alone), or =FormulaLine(line_start)=
-(only the assignments on that one =#+TBLFM:= line; in-cell formulas
-are skipped and other lines are not even parsed, so a syntax error
-elsewhere cannot abort it). The outcome carries =had_formulas=:
-whether any formula applied in the scope. When it is false the
-app shows a short status ("No formulas in this table" / "...for
-this row" / "...in this line") and leaves the text untouched - the
-caller must not apply the outcome, which would differ from the
-input only by the final alignment pass.
+*Triggering.* =recalc_with_scope= takes a =RecalcScope=: =Table= (the original whole-table pipeline above), =Row(addr_row)= (only formulas targeting that row: field formulas in it, column formulas evaluated for it alone), or =FormulaLine(line_start)= (only the assignments on that one =#+TBLFM:= line; in-cell formulas are skipped and other lines are not even parsed, so a syntax error elsewhere cannot abort it). The outcome carries =had_formulas=: whether any formula applied in the scope. When it is false the app shows a short status ("No formulas in this table" / "...for this row" / "...in this line") and leaves the text untouched - the caller must not apply the outcome, which would differ from the input only by the final alignment pass.
 
 Entry points in the app, all funneling into one editor method:
 
-- The quiet =Recalculate= button at the right edge of each
-  =#+TBLFM:= line (hidden in source mode; painted over otherwise
-  empty space, never shifting the formula text - a line whose
-  text reaches the right edge simply gets no button): applies
-  that line only.
-- =C-c C-c= (=org-ctrl-c-ctrl-c=, contextual, intercepted before
-  the global keymap): on a =#+TBLFM:= line, applies that line.
-  Inside a table the branch is *not implemented* (a deliberate
-  no-op; Emacs realigns / maybe-recalculates the line); anywhere
-  else the status line says =C-c C-c can do nothing useful here=.
-  The chord used to be bound to Capture globally; Capture now has
-  its modeline button and =M-x org-capture=, and no keybinding.
-- =C-c *= (=org-ctrl-c-star=, likewise contextual): in a table,
-  recalculates the current row; on a =#+TBLFM:= line, that line;
-  anywhere else, toggles the current line's heading status
-  (=org-toggle-heading=, single line only).
-- Table context menu (right-click): "Recalculate row" and
-  "Recalculate table" next to Insert/Delete; on a formula line,
-  "Apply formulas" and "Recalculate table".
-- =M-x=: =org-table-recalculate= (current row),
-  =org-table-calc-current-TBLFM=, =org-ctrl-c-ctrl-c=,
-  =org-ctrl-c-star=, =org-toggle-heading= - the same actions as
-  the keys.
-- Which-key (pause after =C-c=): lists the contextual sequences
-  the caret context offers (=C-c *= wherever it applies,
-  =C-c C-c= only on a formula line), each labeled with the
-  command it will run in this context (=org-toggle-heading= on a
-  plain line, =org-table-recalculate= in a cell,
-  =org-table-calc-current-TBLFM= on a formula line). The
-  contextual sequences are intercepted before the global keymap
-  by caret context, so they are deliberately not global bindings;
-  the keymap layer only supplies the plain trie bindings.
+- The quiet =Recalculate= button at the right edge of each =#+TBLFM:= line (hidden in source mode; painted over otherwise empty space, never shifting the formula text - a line whose text reaches the right edge simply gets no button): applies that line only.
+- =C-c C-c= (=org-ctrl-c-ctrl-c=, contextual, intercepted before the global keymap): on a =#+TBLFM:= line, applies that line. Inside a table the branch is *not implemented* (a deliberate no-op; Emacs realigns / maybe-recalculates the line); anywhere else the status line says =C-c C-c can do nothing useful here=. The chord used to be bound to Capture globally; Capture now has its modeline button and =M-x org-capture=, and no keybinding.
+- =C-c *= (=org-ctrl-c-star=, likewise contextual): in a table, recalculates the current row; on a =#+TBLFM:= line, that line; anywhere else, toggles the current line's heading status (=org-toggle-heading=, single line only).
+- Table context menu (right-click): "Recalculate row" and "Recalculate table" next to Insert/Delete; on a formula line, "Apply formulas" and "Recalculate table".
+- =M-x=: =org-table-recalculate= (current row), =org-table-calc-current-TBLFM=, =org-ctrl-c-ctrl-c=, =org-ctrl-c-star=, =org-toggle-heading= - the same actions as the keys.
+- Which-key (pause after =C-c=): lists the contextual sequences the caret context offers (=C-c *= wherever it applies, =C-c C-c= only on a formula line), each labeled with the command it will run in this context (=org-toggle-heading= on a plain line, =org-table-recalculate= in a cell, =org-table-calc-current-TBLFM= on a formula line). The contextual sequences are intercepted before the global keymap by caret context, so they are deliberately not global bindings; the keymap layer only supplies the plain trie bindings.
 
-*Not* implemented: the =C-u= forms (=C-u C-c *= whole table,
-=C-u C-u ...= =org-table-iterate=) - the app has no
-prefix-argument machinery, so whole-table is menu-only and
-iterate-until-stable does not exist; cell-only recalculation
-(Emacs has no such command either - the row is the unit); the
-other =org-ctrl-c-ctrl-c= branches (statistics cookies, tags,
-source blocks). Recalculation is still *not* run automatically on
-open or on edit: a table whose stored results are stale (e.g.
-cells containing =#ERROR= copied from elsewhere) keeps showing
-the stored text until recalculated; an automatic
-recalc-on-save policy remains a separate decision.
+*Not* implemented: the =C-u= forms (=C-u C-c *= whole table, =C-u C-u ...= =org-table-iterate=) - the app has no prefix-argument machinery, so whole-table is menu-only and iterate-until-stable does not exist; cell-only recalculation (Emacs has no such command either - the row is the unit); the other =org-ctrl-c-ctrl-c= branches (statistics cookies, tags, source blocks). Recalculation is still *not* run automatically on open or on edit: a table whose stored results are stale (e.g. cells containing =#ERROR= copied from elsewhere) keeps showing the stored text until recalculated; an automatic recalc-on-save policy remains a separate decision.
 
 * Formula grammar
 
@@ -129,42 +54,21 @@ LHS (what gets written):
 | =@1$1..@3$1=expr=      | field range, same column, absolute or roman ends |
 | =@<2..4>$1=expr=       | field range with @<a..b> row spec                |
 
-Relative LHS endpoints (=@+1$1..@+3$1=, =@<$1=) are *rejected*
-with "relative endpoints need a current row" - LHS ranges expand
-without a current row, so only absolute/roman endpoints work.
-Trailing =;flags= after a formula (e.g. =;%.2f=) are recognized and
-*silently ignored* (no reformatting is applied, ever).
+Relative LHS endpoints (=@+1$1..@+3$1=, =@<$1=) are *rejected* with "relative endpoints need a current row" - LHS ranges expand without a current row, so only absolute/roman endpoints work. Trailing =;flags= after a formula (e.g. =;%.2f=) are recognized and *silently ignored* (no reformatting is applied, ever).
 
 RHS (expressions):
 
-- *Numbers*: integers/decimals with optional exponent; a trailing
-  =%= divides by 100 (=50%= -> 0.5). Cell text is parsed leniently:
-  currency symbols = $€£¥ = at either end are stripped, thousands
-  commas removed, =%= suffix = hundredths.
+- *Numbers*: integers/decimals with optional exponent; a trailing =%= divides by 100 (=50%= -> 0.5). Cell text is parsed leniently: currency symbols = $€£¥ = at either end are stripped, thousands commas removed, =%= suffix = hundredths.
 - *Strings*: ="..."= literals with backslash escapes.
-- *Field references*: =@ROW$COL=, =$COL= (current row),
-  =@ROW= (current column), =$COL= with $COL being: number,
-  =$+n=/=$-n= relative, =$name= named column, bare =$= current.
-  ROW being: number (@3), roman numeral (@I, @II = k-th data row
-  after the first rule), =@<= first, =@>= last, =@+n=/=@-n=
-  relative, =@<a..b>= range.
-- *Ranges* =a..b= of references (row-major flatten; a pure column
-  range iterates rows, a pure row range iterates columns).
-  Arithmetic *vectorizes* over ranges: range combined with a scalar
-  broadcasts, range combined with a same-length range is element-wise; mismatched lengths
-  are a runtime error.
-- *Operators*: =+ - * / %=, unary =-=, parentheses, comparisons
-  ==, !=, <, >, <=, >= returning 1/0. Comparison is numeric when
-  both sides parse as numbers, string comparison otherwise.
-- *Names*: bare identifiers resolve in this order - a
-  =#+CONSTANTS:= entry, a named field (=_=/=^= marker rows), a
-  named column (current row). Unknown name = runtime error.
+- *Field references*: =@ROW$COL=, =$COL= (current row), =@ROW= (current column), =$COL= with $COL being: number, =$+n=/=$-n= relative, =$name= named column, bare =$= current. ROW being: number (@3), roman numeral (@I, @II = k-th data row after the first rule), =@<= first, =@>= last, =@+n=/=@-n= relative, =@<a..b>= range.
+- *Ranges* =a..b= of references (row-major flatten; a pure column range iterates rows, a pure row range iterates columns). Arithmetic *vectorizes* over ranges: range combined with a scalar broadcasts, range combined with a same-length range is element-wise; mismatched lengths are a runtime error.
+- *Operators*: =+ - * / %=, unary =-=, parentheses, comparisons ==, !=, <, >, <=, >= returning 1/0. Comparison is numeric when both sides parse as numbers, string comparison otherwise.
+- *Names*: bare identifiers resolve in this order - a =#+CONSTANTS:= entry, a named field (=_=/=^= marker rows), a named column (current row). Unknown name = runtime error.
 
-Functions - *the complete list* (anything else is
-"unknown function"):
+Functions - *the complete list* (anything else is "unknown function"):
 
 | Function                        | Emacs? | Notes                                             |
-| ------------------------------- | ------ | ------------------------------------------------- |
+|---------------------------------+--------+---------------------------------------------------|
 | =vsum(=...=)=, =sum(=...=)=     | both   | =sum= is our alias                                |
 | =vmean(=...=)=, =mean(=...=)=   | both   | =mean= alias; empty range is an error             |
 | =vmin(=...=)=, =min(=...=)=     | both   | aliases                                           |
@@ -174,31 +78,20 @@ Functions - *the complete list* (anything else is
 | =lookup(val, range, results)=   | *ours* | =results[pos]=; miss -> =#ERROR=                  |
 | =abs(x)=                        | ours   |                                                   |
 
-Emacs's Calc-backed functions (=sqrt=, =sin=, =exp=, =log=, ...) are
-*not* implemented: they hit "unknown function" and the target cell
-becomes =#ERROR=. There is no string concatenation, no conditional
-(=if=), no date arithmetic.
+Emacs's Calc-backed functions (=sqrt=, =sin=, =exp=, =log=, ...) are *not* implemented: they hit "unknown function" and the target cell becomes =#ERROR=. There is no string concatenation, no conditional (=if=), no date arithmetic.
 
 Marker rows (first cell is exactly one of =! _ ^ $ # * /=):
 
 - =!= names the columns in its row (= $Price= etc.).
 - =_= names the fields of the row *below* it.
 - =^= names the fields of the row *above* it.
-- =$ # * /= are recognized as special rows (excluded from
-  column-formula targets) but carry no naming semantics here.
+- =$ # * /= are recognized as special rows (excluded from column-formula targets) but carry no naming semantics here.
 
-=#+CONSTANTS: name=value ...= (anywhere in the document, read at
-recalc time, last wins per name) defines bare identifiers; values
-parse as numbers when possible, strings otherwise.
+=#+CONSTANTS: name=value ...= (anywhere in the document, read at recalc time, last wins per name) defines bare identifiers; values parse as numbers when possible, strings otherwise.
 
 * Result formatting
 
-Numbers print the way Org prints them: integers without a decimal
-point, otherwise up to 10 decimal places with trailing zeros
-trimmed. Strings print verbatim. A list (range) value used as a
-scalar prints its *first* element. There is no rounding control
-(=;%.2f= flags are ignored, see above), so money-style fixed
-decimals cannot be forced through =#+TBLFM:= today.
+Numbers print the way Org prints them: integers without a decimal point, otherwise up to 10 decimal places with trailing zeros trimmed. Strings print verbatim. A list (range) value used as a scalar prints its *first* element. There is no rounding control (=;%.2f= flags are ignored, see above), so money-style fixed decimals cannot be forced through =#+TBLFM:= today.
 
 * Explicitly not supported
 
@@ -227,8 +120,7 @@ decimals cannot be forced through =#+TBLFM:= today.
 #+TBLFM: $4=$2*$3
 #+end_example
 
-Column formula - totals 4.5 and 4. (Our engine; in Emacs this Calc
-formula also works, but ours never invokes Calc.)
+Column formula - totals 4.5 and 4. (Our engine; in Emacs this Calc formula also works, but ours never invokes Calc.)
 
 #+begin_example
 | Item | Qty |
@@ -248,6 +140,4 @@ In-cell formula with an after-hline range: =7=.
 #+TBLFM: @3$2=lookup($2,@I$2..@II$2)
 #+end_example
 
-Our =lookup()= extension (Emacs would need the Elisp
-=org-lookup-first=): writes the 1-based position =2= into row 3.
-If the value were absent, the cell would become =#ERROR=.
+Our =lookup()= extension (Emacs would need the Elisp =org-lookup-first=): writes the 1-based position =2= into row 3. If the value were absent, the cell would become =#ERROR=.
