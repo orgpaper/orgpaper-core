@@ -676,9 +676,9 @@ pub fn insert_capture(
     let (insert_at, headline_level) = match target {
         CaptureTarget::Eof => (doc_text.len(), None),
         CaptureTarget::Headline(title) => {
-            let found = doc.outlines().find(|o| {
-                o.heading().title().text().to_string().trim() == title.trim()
-            });
+            let found = doc
+                .outlines()
+                .find(|o| o.heading().title().text().to_string().trim() == title.trim());
             match found {
                 Some(o) => {
                     headline_found = true;
@@ -1043,7 +1043,8 @@ mod tests {
         let e = expand("* TODO new thing", &ctx()).unwrap();
         let out = insert_capture(src, &cfg, &CaptureTarget::Headline("Deep".into()), &e);
         assert!(
-            out.text.contains("*** Deep\nold\n\n**** TODO new thing\n* Next\n"),
+            out.text
+                .contains("*** Deep\nold\n\n**** TODO new thing\n* Next\n"),
             "{}",
             out.text
         );
@@ -1066,7 +1067,11 @@ mod tests {
         assert_eq!(out.text, "* Inbox\n** TODO new\n");
         // No %? in the template: cursor lands at the inserted body start
         // (releveled to level 2 under the created level-1 headline).
-        assert!(out.text[out.cursor..].starts_with("** TODO new"), "{}", out.text);
+        assert!(
+            out.text[out.cursor..].starts_with("** TODO new"),
+            "{}",
+            out.text
+        );
     }
 
     #[test]
@@ -1084,11 +1089,7 @@ mod tests {
         let src = "* Inbox\nold note\n* Other\n";
         let e = expand("* TODO %?new thing", &ctx()).unwrap();
         let out = insert_capture(src, &cfg, &CaptureTarget::Headline("Inbox".into()), &e);
-        assert!(
-            out.text.contains("** TODO new thing"),
-            "{}",
-            out.text
-        );
+        assert!(out.text.contains("** TODO new thing"), "{}", out.text);
         assert_eq!(&out.text[out.cursor..out.cursor + 3], "new", "{}", out.text);
     }
 
@@ -1144,7 +1145,10 @@ mod tests {
         // top-level headline.
         let doc = "* Top\n** Archive\nold\n* Next\n";
         let out = insert_under_heading(doc, &cfg, "Archive", subtree);
-        assert_eq!(out, "* Top\n** Archive\nold\n\n*** TODO Old\nbody\n* Next\n");
+        assert_eq!(
+            out,
+            "* Top\n** Archive\nold\n\n*** TODO Old\nbody\n* Next\n"
+        );
 
         // Empty archive document.
         let out = insert_under_heading("", &cfg, "Archive", subtree);

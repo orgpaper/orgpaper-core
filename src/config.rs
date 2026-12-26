@@ -525,10 +525,12 @@ mod tests {
         assert_eq!(back[0].interpretation, seq.interpretation);
         // orgcst reports a settings row per keyword, all default here.
         assert_eq!(back[0].keywords.len(), 3);
-        assert!(back[0]
-            .keywords
-            .iter()
-            .all(|k| k.key.is_none() && k.enter.is_none() && k.leave.is_none()));
+        assert!(
+            back[0]
+                .keywords
+                .iter()
+                .all(|k| k.key.is_none() && k.enter.is_none() && k.leave.is_none())
+        );
     }
 
     #[test]

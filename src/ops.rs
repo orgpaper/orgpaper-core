@@ -2397,12 +2397,22 @@ mod tests {
         let edits = diff_edits(old, new);
         let mut prev_end = 0usize;
         for e in &edits {
-            assert!(e.start >= prev_end, "edits must be ascending/non-overlapping: {edits:?}");
+            assert!(
+                e.start >= prev_end,
+                "edits must be ascending/non-overlapping: {edits:?}"
+            );
             assert!(e.start <= e.end && e.end <= old.len(), "{edits:?}");
-            assert!(old.is_char_boundary(e.start) && old.is_char_boundary(e.end), "{edits:?}");
+            assert!(
+                old.is_char_boundary(e.start) && old.is_char_boundary(e.end),
+                "{edits:?}"
+            );
             prev_end = e.end;
         }
-        assert_eq!(apply_edits(old, &edits), new, "roundtrip {old:?} -> {new:?}");
+        assert_eq!(
+            apply_edits(old, &edits),
+            new,
+            "roundtrip {old:?} -> {new:?}"
+        );
         if old == new {
             assert!(edits.is_empty(), "{edits:?}");
         }
@@ -2641,7 +2651,11 @@ mod tests {
         assert!(out.text.contains("CLOCK: => 0:30"), "{}", out.text);
         // ... and exactly one clock (the new one) is running now.
         let running_start = out.text.find("* TODO Running").unwrap();
-        assert!(!has_running_clock(&out.text, &cfg, running_start), "{}", out.text);
+        assert!(
+            !has_running_clock(&out.text, &cfg, running_start),
+            "{}",
+            out.text
+        );
         let third2 = out.text.find("* TODO Third").unwrap();
         assert!(has_running_clock(&out.text, &cfg, third2), "{}", out.text);
     }
@@ -2672,8 +2686,7 @@ mod tests {
         let out = set_todo(running, Path::new("x.org"), &cfg, 0, Some("DONE"), at).unwrap();
         assert!(!has_running_clock(&out.text, &cfg, 0), "{}", out.text);
         assert!(
-            out
-                .text
+            out.text
                 .contains("CLOCK: [2026-12-15 Tue 10:00]--[2026-12-15 Tue 10:30] =>  0:30"),
             "{}",
             out.text
