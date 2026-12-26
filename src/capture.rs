@@ -1001,4 +1001,83 @@ mod tests {
             out.text
         );
     }
+
+    // -- geometry oracle for the EditSet migration (phase 2) -----------------
+    // Pins insertion geometry as-is: last-child placement under a
+    // headline, blank-line normalization, releveling, cursor mapping.
+    // The exact-match headline rule is pinned separately with B2.8.
+
+    #[test]
+    fn inserts_at_eof_with_blank_separator() {
+        let cfg = CoreConfig::default();
+        let src = "* A\n";
+        let e = expand("* TODO new", &ctx()).unwrap();
+        let out = insert_capture(src, &cfg, &CaptureTarget::Eof, &e);
+        assert_eq!(out.text, "* A\n\n* TODO new\n");
+    }
+
+    #[test]
+    fn inserts_under_nested_headline_releveled() {
+        let cfg = CoreConfig::default();
+        let src = "* Top\n** Mid\n*** Deep\nold\n* Next\n";
+        let e = expand("* TODO new thing", &ctx()).unwrap();
+        let out = insert_capture(src, &cfg, &CaptureTarget::Headline("Deep".into()), &e);
+        assert!(
+            out.text.contains("*** Deep\nold\n\n**** TODO new thing\n* Next\n"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn inserts_under_last_headline_at_eof() {
+        let cfg = CoreConfig::default();
+        let src = "* A\nbody\n";
+        let e = expand("* TODO new", &ctx()).unwrap();
+        let out = insert_capture(src, &cfg, &CaptureTarget::Headline("A".into()), &e);
+        assert_eq!(out.text, "* A\nbody\n\n** TODO new\n");
+    }
+
+    #[test]
+    fn inserts_into_empty_document_creating_headline() {
+        let cfg = CoreConfig::default();
+        let e = expand("* TODO new", &ctx()).unwrap();
+        let out = insert_capture("", &cfg, &CaptureTarget::Headline("Inbox".into()), &e);
+        assert_eq!(out.text, "* Inbox\n** TODO new\n");
+        // No %? in the template: cursor lands at the inserted body start
+        // (releveled to level 2 under the created level-1 headline).
+        assert!(out.text[out.cursor..].starts_with("** TODO new"), "{}", out.text);
+    }
+
+    #[test]
+    fn inserts_when_document_has_no_trailing_newline() {
+        let cfg = CoreConfig::default();
+        let src = "* A\nbody";
+        let e = expand("* TODO new", &ctx()).unwrap();
+        let out = insert_capture(src, &cfg, &CaptureTarget::Headline("A".into()), &e);
+        assert_eq!(out.text, "* A\nbody\n\n** TODO new\n");
+    }
+
+    #[test]
+    fn cursor_tracks_relevel_delta() {
+        let cfg = CoreConfig::default();
+        let src = "* Inbox\nold note\n* Other\n";
+        let e = expand("* TODO %?new thing", &ctx()).unwrap();
+        let out = insert_capture(src, &cfg, &CaptureTarget::Headline("Inbox".into()), &e);
+        assert!(
+            out.text.contains("** TODO new thing"),
+            "{}",
+            out.text
+        );
+        assert_eq!(&out.text[out.cursor..out.cursor + 3], "new", "{}", out.text);
+    }
+
+    #[test]
+    fn plain_body_appends_to_the_section() {
+        let cfg = CoreConfig::default();
+        let src = "* Inbox\nold\n";
+        let e = expand("plain note", &ctx()).unwrap();
+        let out = insert_capture(src, &cfg, &CaptureTarget::Headline("Inbox".into()), &e);
+        assert_eq!(out.text, "* Inbox\nold\nplain note\n");
+    }
 }

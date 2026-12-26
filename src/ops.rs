@@ -2376,4 +2376,223 @@ mod tests {
         assert!(!(line.contains("home") && line.contains("work")), "{line}");
         assert!(line.contains("office"), "{line}");
     }
+
+    // -- seam oracle for the EditSet migration (phase 2) ---------------------
+    // These tests pin the current `diff_edits`/`apply_edits`/`map_offset`
+    // contract and the state-log decision matrix, so replacing the
+    // line-diff edit path with orgcst EditSets has an oracle to fail
+    // against. They pin behavior as-is; behavior changes belong in
+    // their own fix commits.
+
+    fn assert_diff_roundtrip(old: &str, new: &str) {
+        let edits = diff_edits(old, new);
+        let mut prev_end = 0usize;
+        for e in &edits {
+            assert!(e.start >= prev_end, "edits must be ascending/non-overlapping: {edits:?}");
+            assert!(e.start <= e.end && e.end <= old.len(), "{edits:?}");
+            assert!(old.is_char_boundary(e.start) && old.is_char_boundary(e.end), "{edits:?}");
+            prev_end = e.end;
+        }
+        assert_eq!(apply_edits(old, &edits), new, "roundtrip {old:?} -> {new:?}");
+        if old == new {
+            assert!(edits.is_empty(), "{edits:?}");
+        }
+    }
+
+    #[test]
+    fn diff_edits_roundtrip_cases() {
+        let cases: &[(&str, &str)] = &[
+            ("", ""),
+            ("a\n", "a\n"),
+            ("", "* A\n"),
+            ("* A\n", ""),
+            ("a\nb\nc\n", "a\nB\nc\n"),
+            ("a\nc\n", "a\nb\nc\n"),
+            ("a\nb\nc\n", "a\nc\n"),
+            ("a\nb", "a\nB"),
+            ("a\nb", "a\nb\n"),
+            ("a\nb\n", "a\nb"),
+            ("x\nx\nx\n", "x\nx\n"),
+            ("x\nx\n", "x\nx\nx\n"),
+            ("* TODO Übung\nbody\n", "* DONE Übung\nbody\n"),
+            ("one\ntwo\nthree\nfour\n", "one\nTWO\nthree\nFOUR\n"),
+            ("\n\n", "\n"),
+            ("no newline at all", "changed, still no newline"),
+        ];
+        for (old, new) in cases {
+            assert_diff_roundtrip(old, new);
+        }
+    }
+
+    #[test]
+    fn diff_edits_large_middle_is_one_block() {
+        // Middle larger than the LCS budget (1M cells): one whole-range
+        // replacement instead of a line diff.
+        let old: String = (0..1100).map(|i| format!("o{i}\n")).collect();
+        let new: String = (0..1100).map(|i| format!("n{i}\n")).collect();
+        let edits = diff_edits(&old, &new);
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        assert_eq!(edits[0].start, 0);
+        assert_eq!(edits[0].end, old.len());
+        assert_eq!(edits[0].replacement, new);
+        assert_eq!(apply_edits(&old, &edits), new);
+    }
+
+    #[test]
+    fn edited_map_offset_bias_and_shift() {
+        let old = "a\nb\nc\n";
+        let edited = Edited::from_texts(old, "a\nBIGGER\nc\n".to_string());
+        assert_eq!(edited.map_offset(0, false), 0);
+        // Start of the replaced range maps to the replacement start.
+        assert_eq!(edited.map_offset(2, false), 2);
+        // End of the replaced range: bias to the replacement end.
+        assert_eq!(edited.map_offset(4, true), 9);
+        assert_eq!(edited.map_offset(4, false), 2);
+        // Offsets after the edit shift by the length delta (+5).
+        assert_eq!(edited.map_offset(5, false), 10);
+        assert_eq!(edited.map_offset(6, false), 11);
+        let same = Edited::unchanged(old.to_string());
+        assert_eq!(same.map_offset(4, true), 4);
+    }
+
+    fn state_matrix_cfg() -> CoreConfig {
+        use crate::config::{Interpretation, LogMark, TodoKeywordCfg, TodoSequenceCfg};
+        let kw = |name: &str, key: Option<char>, enter: Option<LogMark>, leave: Option<LogMark>| {
+            TodoKeywordCfg {
+                name: name.to_string(),
+                key,
+                enter,
+                leave,
+            }
+        };
+        let mut cfg = CoreConfig::default();
+        cfg.todo = vec![TodoSequenceCfg {
+            active: vec!["TODO".into(), "WAIT".into(), "TIMED".into(), "NEXT".into()],
+            done: vec!["DONE".into(), "CANCELED".into()],
+            interpretation: Interpretation::Sequence,
+            keywords: vec![
+                kw("TODO", Some('t'), None, None),
+                kw("WAIT", Some('w'), Some(LogMark::Time), Some(LogMark::Note)),
+                kw("TIMED", None, Some(LogMark::Time), None),
+                kw("NEXT", Some('n'), None, None),
+                kw("DONE", Some('d'), None, None),
+                kw("CANCELED", Some('c'), Some(LogMark::Note), None),
+            ],
+        }];
+        cfg
+    }
+
+    #[test]
+    fn state_log_decision_matrix() {
+        let cfg = state_matrix_cfg();
+        let src = "* WAIT Task\n";
+
+        // Enter `!` (TIMED): no note required, but a state line is logged.
+        assert_eq!(
+            todo_note_requirement(src, Path::new("x.org"), &cfg, 0, Some("TIMED")),
+            None
+        );
+        let out = set_todo(src, Path::new("x.org"), &cfg, 0, Some("TIMED"), now2()).unwrap();
+        assert!(out.text.contains("- State \"TIMED\""), "{}", out.text);
+        assert!(out.text.contains(":LOGBOOK:"), "{}", out.text);
+
+        // Leave `@` (WAIT) into a target that already records on enter
+        // (`!`): the closing note requirement is suppressed ...
+        assert_eq!(
+            todo_note_requirement(src, Path::new("x.org"), &cfg, 0, Some("TIMED")),
+            None
+        );
+        // ... while leaving into an unrecorded target (NEXT) needs it,
+        // and the line is still written even without a note supplied.
+        assert_eq!(
+            todo_note_requirement(src, Path::new("x.org"), &cfg, 0, Some("NEXT")),
+            Some(NoteRequirement::Leave)
+        );
+        let out = set_todo(src, Path::new("x.org"), &cfg, 0, Some("NEXT"), now2()).unwrap();
+        assert!(out.text.contains("- State \"NEXT\""), "{}", out.text);
+
+        // Plain transition, no marks anywhere near: nothing logged.
+        assert_eq!(
+            todo_note_requirement("* TODO Task\n", Path::new("x.org"), &cfg, 0, Some("NEXT")),
+            None
+        );
+        let plain = set_todo(
+            "* TODO Task\n",
+            Path::new("x.org"),
+            &cfg,
+            0,
+            Some("NEXT"),
+            now2(),
+        )
+        .unwrap();
+        assert!(!plain.text.contains("LOGBOOK"), "{}", plain.text);
+        assert!(!plain.text.contains("- State"), "{}", plain.text);
+
+        // `log_state_time` alone logs every transition.
+        let mut timed = state_matrix_cfg();
+        timed.log_state_time = true;
+        let out = set_todo(
+            "* TODO Task\n",
+            Path::new("x.org"),
+            &timed,
+            0,
+            Some("NEXT"),
+            now2(),
+        )
+        .unwrap();
+        assert!(out.text.contains("- State \"NEXT\""), "{}", out.text);
+    }
+
+    #[test]
+    fn state_log_done_note_and_drawer_off() {
+        // org-log-done = note: entering DONE requires the note, writes
+        // CLOSED, and (with a note supplied) the state line.
+        let mut cfg = state_matrix_cfg();
+        cfg.org_log_done = crate::config::LogDone::Note;
+        let src = "* TODO Task\n";
+        assert_eq!(
+            todo_note_requirement(src, Path::new("x.org"), &cfg, 0, Some("DONE")),
+            Some(NoteRequirement::LogDone)
+        );
+        let out = set_todo_with_note(
+            src,
+            Path::new("x.org"),
+            &cfg,
+            0,
+            Some("DONE"),
+            Some("finished it"),
+            now2(),
+        )
+        .unwrap();
+        assert!(out.text.contains("CLOSED:"), "{}", out.text);
+        assert!(out.text.contains("- State \"DONE\""), "{}", out.text);
+        assert!(out.text.contains("finished it"), "{}", out.text);
+
+        // org-log-done = time: no note required, CLOSED written, and no
+        // state line (no marks, no note, log_state_time off).
+        cfg.org_log_done = crate::config::LogDone::Time;
+        assert_eq!(
+            todo_note_requirement(src, Path::new("x.org"), &cfg, 0, Some("DONE")),
+            None
+        );
+        let out = set_todo(src, Path::new("x.org"), &cfg, 0, Some("DONE"), now2()).unwrap();
+        assert!(out.text.contains("CLOSED:"), "{}", out.text);
+        assert!(!out.text.contains("- State"), "{}", out.text);
+
+        // log_into_drawer off: the block lands as a plain list, no drawer.
+        let mut cfg = state_matrix_cfg();
+        cfg.log_into_drawer = false;
+        cfg.log_state_time = true;
+        let out = set_todo(
+            "* TODO Task\n",
+            Path::new("x.org"),
+            &cfg,
+            0,
+            Some("NEXT"),
+            now2(),
+        )
+        .unwrap();
+        assert!(out.text.contains("- State \"NEXT\""), "{}", out.text);
+        assert!(!out.text.contains(":LOGBOOK:"), "{}", out.text);
+    }
 }

@@ -471,3 +471,82 @@ impl CoreConfig {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Seam oracle for phase 2: the serde defaults and the hand-written
+    // `Default` must not drift apart field by field.
+
+    #[test]
+    fn empty_deserialization_matches_default_except_align_drift() {
+        // Pinned drift, fixed in the next commit: `align_tags_column`
+        // deserializes a missing field as `None` while `Default` is
+        // `Some(-77)` (Emacs `org-tags-column`).
+        let de: CoreConfig = serde_json::from_str("{}").unwrap();
+        let expected = CoreConfig {
+            align_tags_column: None,
+            ..CoreConfig::default()
+        };
+        assert_eq!(de, expected);
+    }
+
+    #[test]
+    fn rich_sequence_roundtrips_through_orgcst() {
+        let seq = TodoSequenceCfg {
+            active: vec!["TODO".into(), "WAIT".into()],
+            done: vec!["DONE".into()],
+            interpretation: Interpretation::Sequence,
+            keywords: vec![
+                TodoKeywordCfg {
+                    name: "TODO".into(),
+                    key: Some('t'),
+                    enter: None,
+                    leave: Some(LogMark::Time),
+                },
+                TodoKeywordCfg {
+                    name: "WAIT".into(),
+                    key: Some('w'),
+                    enter: Some(LogMark::Note),
+                    leave: Some(LogMark::Time),
+                },
+                TodoKeywordCfg::new("DONE"),
+            ],
+        };
+        let back = CoreConfig::sequences_from_orgcst(&[seq.to_orgcst()]);
+        assert_eq!(back, vec![seq]);
+    }
+
+    #[test]
+    fn plain_sequence_roundtrips_with_default_keyword_settings() {
+        let seq = TodoSequenceCfg::sequence(&["TODO", "NEXT"], &["DONE"]);
+        let back = CoreConfig::sequences_from_orgcst(&[seq.to_orgcst()]);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].active, seq.active);
+        assert_eq!(back[0].done, seq.done);
+        assert_eq!(back[0].interpretation, seq.interpretation);
+        // orgcst reports a settings row per keyword, all default here.
+        assert_eq!(back[0].keywords.len(), 3);
+        assert!(back[0]
+            .keywords
+            .iter()
+            .all(|k| k.key.is_none() && k.enter.is_none() && k.leave.is_none()));
+    }
+
+    #[test]
+    fn repeat_target_and_done_kind() {
+        let seq = TodoSequenceCfg::sequence(&["TODO", "NEXT"], &["DONE"]);
+        assert_eq!(seq.repeat_target().as_deref(), Some("TODO"));
+        let typing = TodoSequenceCfg {
+            interpretation: Interpretation::Type,
+            ..TodoSequenceCfg::sequence(&["TODO"], &["DONE", "CANCELED"])
+        };
+        assert_eq!(typing.repeat_target().as_deref(), Some("CANCELED"));
+
+        let cfg = CoreConfig::default();
+        assert_eq!(cfg.is_done_keyword("DONE"), Some(true));
+        assert_eq!(cfg.is_done_keyword("TODO"), Some(false));
+        assert_eq!(cfg.is_done_keyword("NOPE"), None);
+    }
+}
