@@ -1643,20 +1643,6 @@ pub fn recalc_with_scope(
     let mut warnings: Vec<String> = Vec::new();
     // Writes: (data_row, col, new_text)
     let mut writes: Vec<(usize, usize, String)> = Vec::new();
-    let mut write_cell = |ctx: &GridCtx,
-                          writes: &mut Vec<(usize, usize, String)>,
-                          r: usize,
-                          c: usize,
-                          val: &Value,
-                          warnings: &mut Vec<String>| {
-        let text = val.format();
-        let work = &ctx.rows[r];
-        let cur = work.cells.get(c).cloned().unwrap_or_default();
-        if text != cur.trim() {
-            writes.push((r, c, text));
-        }
-        let _ = warnings;
-    };
 
     // Scope restriction: the data-row index (into `ctx.rows`) a
     // `RecalcScope::Row` calculation may write to.
@@ -1868,8 +1854,6 @@ pub fn recalc_with_scope(
             }
         }
     }
-    let _ = &mut write_cell;
-
     // 3) Write back through orgcst (one SetTableCell per changed cell),
     //    then align once.
     let mut cur = text.to_string();

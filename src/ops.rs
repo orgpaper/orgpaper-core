@@ -13,7 +13,6 @@
 //! * State changes clock out a running clock (`org-clock-out-when-done`).
 //! * Checkbox toggles propagate to parent boxes and statistics cookies.
 
-use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
@@ -1687,11 +1686,6 @@ fn now_plain(now: Now) -> String {
 /// Relevel a subtree's text to `level` (used by refile across files).
 pub fn relevel_text(text: &str, cfg: &CoreConfig, level: usize) -> Result<String, OpError> {
     orgcst::relevel_text(text, &cfg.parse_config(), level).map_err(|e| OpError::Org(e.to_string()))
-}
-
-/// Headings of a subtree (titles), for menu building.
-pub fn subtree_titles(_text: &str) -> HashSet<String> {
-    HashSet::new()
 }
 
 /// One `- State "NEW" from "OLD" [stamp] \` LOGBOOK line and its
