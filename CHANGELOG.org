@@ -15,6 +15,7 @@ The file is written in Org syntax, like the rest of the project documentation (=
 
 - A duration-only =CLOCK: => 0:30= line (or a damaged =CLOCK:= line) before a running clock no longer hides it: the running-clock search skips clocks without a timestamp instead of stopping, so clocking in elsewhere still closes the live clock.
 - =clock_out_when_done= now clocks out only when a state change enters a done state, as in Emacs. Previously any state change (for example =TODO= to =NEXT=) closed the running clock.
+- Exclusive =#+TAGS:= group enforcement in =set_tags= matches tag names literally again. The previous =@= stripping meant =@office= did not satisfy its own ={ @office @home }= group, while =@phone= falsely satisfied a plain =phone= member. Behavior change: entries that relied on the cross-match now keep both tags.
 
 ** [[compare:v0.5.0...v0.5.1][0.5.1]] -- 2026-12-25
 

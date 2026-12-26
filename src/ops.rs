@@ -821,13 +821,13 @@ pub fn set_tags(
                 continue;
             }
             let members: Vec<String> = g.members().iter().map(|t| t.name().to_string()).collect();
+            // Group members are literal tag names, `@` included when
+            // declared that way (`{ @office @home }`): `@phone` is a
+            // different tag from `phone`, as in Emacs.
             let hits: Vec<usize> = adjusted
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| {
-                    let t = t.trim_start_matches('@');
-                    members.iter().any(|m| m.eq_ignore_ascii_case(t))
-                })
+                .filter(|(_, t)| members.iter().any(|m| m.eq_ignore_ascii_case(t)))
                 .map(|(i, _)| i)
                 .collect();
             if hits.len() > 1 {
@@ -2695,5 +2695,37 @@ mod tests {
         off.clock_out_when_done = false;
         let out = set_todo(running, Path::new("x.org"), &off, 0, Some("DONE"), at).unwrap();
         assert!(has_running_clock(&out.text, &off, 0), "{}", out.text);
+    }
+
+    #[test]
+    fn exclusive_groups_match_tag_names_literally() {
+        // B2.7: `@` is part of the tag name. A group declared with
+        // `@`-members matches those exact tags, and `@phone` never
+        // satisfies a plain `phone` member.
+        let cfg = CoreConfig::default();
+
+        let src = "#+TAGS: { @office @home }\n* TODO T\n";
+        let out = set_tags(
+            src,
+            &cfg,
+            src.find("* TODO T").unwrap(),
+            &["@office".into(), "@home".into()],
+        )
+        .unwrap();
+        let line = out.text.lines().last().unwrap();
+        assert!(line.contains(":@home:"), "{line}");
+        assert!(!line.contains("@office"), "{line}");
+
+        let src = "#+TAGS: { phone email }\n* TODO T\n";
+        let out = set_tags(
+            src,
+            &cfg,
+            src.find("* TODO T").unwrap(),
+            &["@phone".into(), "phone".into()],
+        )
+        .unwrap();
+        let line = out.text.lines().last().unwrap();
+        assert!(line.contains(":@phone:"), "{line}");
+        assert!(line.contains(":phone:"), "{line}");
     }
 }

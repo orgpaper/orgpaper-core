@@ -44,7 +44,7 @@ Each operation is =text -> Edited { text, edits }= (line-granular diffs are comp
 | =set_todo_with_note=                           | same, plus the state-change note the UI collected via =todo_note_requirement= |
 | =todo_note_requirement=                        | answers whether a state change must prompt for a note: per-keyword =@=/=!= markers, =org-log-done = "note"=, =C-u= forcing |
 | =set_priority=                                 | letter/number cookies; agenda ordering rank                                |
-| =set_tags=                                     | own-tag rewrite with =org-tags-column= alignment option; exclusive =#+TAGS:= groups enforced, last member wins |
+| =set_tags=                                     | own-tag rewrite with =org-tags-column= alignment option; exclusive =#+TAGS:= groups enforced, last member wins; group members are literal tag names (=@office= is not =office=) |
 | =set_planning / shift_planning=                | canonical DEADLINE/SCHEDULED/CLOSED order on write; =shift_planning= moves SCHEDULED/DEADLINE by days (agenda date shift) |
 | =set_property=                                 | local drawer only                                                          |
 | =toggle_checkbox* / update_statistics_cookies= | binary and partial modes; parents and cookies updated on toggle            |
