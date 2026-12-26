@@ -338,7 +338,7 @@ pub struct CoreConfig {
     pub tags_exclude_from_inheritance: Vec<String>,
     /// Column to right-align headline tags at on rewrite when set
     /// (`org-tags-column`, Emacs default -77). `None` = one space.
-    #[serde(default)]
+    #[serde(default = "default_align_tags_column")]
     pub align_tags_column: Option<i32>,
     /// Write `LAST_REPEAT` and state-change notes on repeater flip
     /// (`org-log-repeat`, default `'time`).
@@ -364,6 +364,10 @@ pub struct CoreConfig {
 
 fn default_priority() -> char {
     'B'
+}
+
+fn default_align_tags_column() -> Option<i32> {
+    Some(-77)
 }
 
 fn default_stuck_match() -> String {
@@ -397,7 +401,7 @@ impl Default for CoreConfig {
             stuck_next: default_stuck_next(),
             tag_inheritance: true,
             tags_exclude_from_inheritance: Vec::new(),
-            align_tags_column: Some(-77),
+            align_tags_column: default_align_tags_column(),
             log_repeat: true,
             clock_out_when_done: true,
             fold_drawers: true,
@@ -480,16 +484,9 @@ mod tests {
     // `Default` must not drift apart field by field.
 
     #[test]
-    fn empty_deserialization_matches_default_except_align_drift() {
-        // Pinned drift, fixed in the next commit: `align_tags_column`
-        // deserializes a missing field as `None` while `Default` is
-        // `Some(-77)` (Emacs `org-tags-column`).
+    fn empty_deserialization_matches_default() {
         let de: CoreConfig = serde_json::from_str("{}").unwrap();
-        let expected = CoreConfig {
-            align_tags_column: None,
-            ..CoreConfig::default()
-        };
-        assert_eq!(de, expected);
+        assert_eq!(de, CoreConfig::default());
     }
 
     #[test]
