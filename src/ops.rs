@@ -428,8 +428,10 @@ pub fn set_todo_with_note(
         return Ok(Edited::unchanged(cur));
     }
 
-    // Clock out on any state change (org-clock-out-when-done).
-    if cfg.clock_out_when_done {
+    // Clock out only when entering a done state
+    // (`org-clock-out-when-done`); other transitions leave a running
+    // clock alone.
+    if cfg.clock_out_when_done && new_is_done {
         cur = close_open_clock_in(&cur, cfg, start, now)?;
     }
 
@@ -2648,5 +2650,50 @@ mod tests {
         assert!(!has_running_clock(&out.text, &cfg, running_start), "{}", out.text);
         let third2 = out.text.find("* TODO Third").unwrap();
         assert!(has_running_clock(&out.text, &cfg, third2), "{}", out.text);
+    }
+
+    #[test]
+    fn clock_out_when_done_only_on_entering_done() {
+        // B2.10: `org-clock-out-when-done` clocks out on entering a
+        // done state only. Active-to-active and done-to-active
+        // transitions leave a running clock untouched.
+        let cfg = CoreConfig::default();
+        let at = Now {
+            date: Date::new(2026, 12, 15).unwrap(),
+            time: (10, 30),
+        };
+        let running = "* TODO T\n:LOGBOOK:\nCLOCK: [2026-12-15 Tue 10:00]\n:END:\n";
+
+        // TODO -> NEXT: clock keeps running, line unchanged.
+        let out = set_todo(running, Path::new("x.org"), &cfg, 0, Some("NEXT"), at).unwrap();
+        assert!(out.text.starts_with("* NEXT T"), "{}", out.text);
+        assert!(has_running_clock(&out.text, &cfg, 0), "{}", out.text);
+        assert!(
+            out.text.contains("CLOCK: [2026-12-15 Tue 10:00]\n"),
+            "{}",
+            out.text
+        );
+
+        // TODO -> DONE: clock is closed at `at`.
+        let out = set_todo(running, Path::new("x.org"), &cfg, 0, Some("DONE"), at).unwrap();
+        assert!(!has_running_clock(&out.text, &cfg, 0), "{}", out.text);
+        assert!(
+            out
+                .text
+                .contains("CLOCK: [2026-12-15 Tue 10:00]--[2026-12-15 Tue 10:30] =>  0:30"),
+            "{}",
+            out.text
+        );
+
+        // DONE -> NEXT (leaving done): clock untouched.
+        let done_running = "* DONE T\n:LOGBOOK:\nCLOCK: [2026-12-15 Tue 10:00]\n:END:\n";
+        let out = set_todo(done_running, Path::new("x.org"), &cfg, 0, Some("NEXT"), at).unwrap();
+        assert!(has_running_clock(&out.text, &cfg, 0), "{}", out.text);
+
+        // Flag off: even entering DONE keeps the clock running.
+        let mut off = CoreConfig::default();
+        off.clock_out_when_done = false;
+        let out = set_todo(running, Path::new("x.org"), &off, 0, Some("DONE"), at).unwrap();
+        assert!(has_running_clock(&out.text, &off, 0), "{}", out.text);
     }
 }

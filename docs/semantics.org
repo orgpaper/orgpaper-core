@@ -48,7 +48,7 @@ Each operation is =text -> Edited { text, edits }= (line-granular diffs are comp
 | =set_planning / shift_planning=                | canonical DEADLINE/SCHEDULED/CLOSED order on write; =shift_planning= moves SCHEDULED/DEADLINE by days (agenda date shift) |
 | =set_property=                                 | local drawer only                                                          |
 | =toggle_checkbox* / update_statistics_cookies= | binary and partial modes; parents and cookies updated on toggle            |
-| =clock_in / clock_out / clock_cancel=          | CLOCK lines; =clock_in= closes any running clock first; state changes clock out a running clock (=clock_out_when_done=); =clock_cancel= removes the running clock without stamping |
+| =clock_in / clock_out / clock_cancel=          | CLOCK lines; =clock_in= closes any running clock first; entering a done state clocks out a running clock (=clock_out_when_done=), other state changes leave it running; =clock_cancel= removes the running clock without stamping |
 | =add_note=                                     | appends the note text as indented LOGBOOK lines (the newest item; drawer created when absent, after the PROPERTIES drawer) |
 | =state_log_lines=                              | parses LOGBOOK state lines back (used by the app's log plumbing)           |
 | =kill_entry=                                   | deletes the entry's subtree                                                |

@@ -344,8 +344,8 @@ pub struct CoreConfig {
     /// (`org-log-repeat`, default `'time`).
     #[serde(default = "default_true")]
     pub log_repeat: bool,
-    /// Clock out of the running clock on any state change
-    /// (`org-clock-out-when-done`, Emacs default t).
+    /// Clock out of the running clock when a state change enters a
+    /// done state (`org-clock-out-when-done`, Emacs default t).
     #[serde(default = "default_true")]
     pub clock_out_when_done: bool,
     /// Drawers start folded (`org-hide-drawer` behavior on by default
