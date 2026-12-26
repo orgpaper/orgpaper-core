@@ -11,6 +11,10 @@ The file is written in Org syntax, like the rest of the project documentation (=
 
 ** [[compare:v0.5.1...HEAD][Unreleased]]
 
+*** Fixed
+
+- A duration-only =CLOCK: => 0:30= line (or a damaged =CLOCK:= line) before a running clock no longer hides it: the running-clock search skips clocks without a timestamp instead of stopping, so clocking in elsewhere still closes the live clock.
+
 ** [[compare:v0.5.0...v0.5.1][0.5.1]] -- 2026-12-25
 
 *** Changed

@@ -1487,9 +1487,16 @@ fn running_clock_range(
                 continue;
             }
         }
-        let ts = clock.timestamp()?;
+        // A clock without a timestamp (duration-only `CLOCK: => 0:30`)
+        // or with one that does not reduce is skipped, never terminal:
+        // a live running clock further down must still be found.
+        let Some(ts) = clock.timestamp() else {
+            continue;
+        };
         if ts.shape() == TimestampShape::Inactive {
-            let data = TimestampData::from_org(&ts)?;
+            let Some(data) = TimestampData::from_org(&ts) else {
+                continue;
+            };
             return Some((s, e, data));
         }
     }
@@ -2600,5 +2607,46 @@ mod tests {
         .unwrap();
         assert!(out.text.contains("- State \"NEXT\""), "{}", out.text);
         assert!(!out.text.contains(":LOGBOOK:"), "{}", out.text);
+    }
+
+    #[test]
+    fn running_clock_search_skips_timestampless_and_broken_clocks() {
+        // B2.3: a duration-only clock (no timestamp) or a damaged
+        // CLOCK line must not hide a live running clock further down
+        // `close_any_running_clock` (clock_in's search).
+        let cfg = CoreConfig::default();
+        let src = "* TODO Duration only\n\
+                    :LOGBOOK:\n\
+                    CLOCK: => 0:30\n\
+                    :END:\n\
+                    * TODO Broken\n\
+                    :LOGBOOK:\n\
+                    CLOCK: [not-a-date]\n\
+                    :END:\n\
+                    * TODO Running\n\
+                    :LOGBOOK:\n\
+                    CLOCK: [2026-12-24 Thu 20:00]\n\
+                    :END:\n\
+                    * TODO Third\n";
+        let third = src.find("* TODO Third").unwrap();
+        let at = Now {
+            date: Date::new(2026, 12, 24).unwrap(),
+            time: (20, 5),
+        };
+        let out = clock_in(src, &cfg, third, at).unwrap();
+        // The running clock below the broken ones was closed ...
+        assert!(
+            out.text
+                .contains("CLOCK: [2026-12-24 Thu 20:00]--[2026-12-24 Thu 20:05] =>  0:05"),
+            "{}",
+            out.text
+        );
+        // ... the duration-only line is untouched ...
+        assert!(out.text.contains("CLOCK: => 0:30"), "{}", out.text);
+        // ... and exactly one clock (the new one) is running now.
+        let running_start = out.text.find("* TODO Running").unwrap();
+        assert!(!has_running_clock(&out.text, &cfg, running_start), "{}", out.text);
+        let third2 = out.text.find("* TODO Third").unwrap();
+        assert!(has_running_clock(&out.text, &cfg, third2), "{}", out.text);
     }
 }
