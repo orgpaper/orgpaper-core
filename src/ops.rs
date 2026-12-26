@@ -170,10 +170,16 @@ pub fn diff_edits(old: &str, new: &str) -> Vec<TextEdit> {
     }
     let old_mid = &old_lines[pre..old_lines.len() - suf];
     let new_mid = &new_lines[pre..new_lines.len() - suf];
-    let old_range = (
-        old_mid.first().map(|l| l.0).unwrap_or(old.len()),
-        old_mid.last().map(|l| l.1).unwrap_or(old.len()),
-    );
+    // With an empty old middle (pure insertion between common lines)
+    // the insertion point is the start of the first suffix line, not
+    // EOF.
+    let old_start = old_mid
+        .first()
+        .map(|l| l.0)
+        .or_else(|| old_lines.get(pre).map(|l| l.0))
+        .unwrap_or(old.len());
+    let old_end = old_mid.last().map(|l| l.1).unwrap_or(old_start);
+    let old_range = (old_start, old_end);
     let new_text: String = new_mid.iter().map(|l| l.2).collect();
 
     let cells = old_mid.len().saturating_mul(new_mid.len());
