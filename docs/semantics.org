@@ -54,7 +54,7 @@ Each operation is =text -> Edited { text, edits }= (line-granular diffs are comp
 | =state_log_lines=                              | parses LOGBOOK state lines back (used by the app's log plumbing)           |
 | =kill_entry=                                   | deletes the entry's subtree                                                |
 | =relevel_text=                                 | re-indents a subtree after level changes                                   |
-| =archive_subtree=                              | uses =#+ARCHIVE:= location (orgcst fact) or default                        |
+| =archive_subtree=                              | returns the archived text; the =#+ARCHIVE:= location (path and =::Heading=) is resolved by the caller; the service inserts under the heading, creating it when missing. Insertion under a heading appends as its last child (Emacs =org-archive= behavior), not the first                                              |
 | =has_running_clock=                            | whether the entry carries an open CLOCK line                               |
 
 Repeater flip in detail: marking an entry done whose SCHEDULED or DEADLINE repeats shifts the date by the repeater (=+= from the written date, =++= to catch up to after today, =.+= restart from today), returns the state to the head of its sequence (last state for =#+TYP_TODO:= sequences), removes =CLOSED:=, drops a non-repeating SCHEDULED, and stamps =LAST_REPEAT:= when =log_repeat= is on.

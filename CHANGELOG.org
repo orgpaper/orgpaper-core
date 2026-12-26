@@ -11,6 +11,10 @@ The file is written in Org syntax, like the rest of the project documentation (=
 
 ** [[compare:v0.5.1...HEAD][Unreleased]]
 
+*** Added
+
+- =capture::insert_under_heading= inserts a subtree text block under a named headline (created at the end of the document when missing), releveled as its last child. This is the core half of honoring the =::Heading= part of a =#+ARCHIVE:= location; the path pattern stays with the caller, which owns file I/O.
+
 *** Fixed
 
 - A duration-only =CLOCK: => 0:30= line (or a damaged =CLOCK:= line) before a running clock no longer hides it: the running-clock search skips clocks without a timestamp instead of stopping, so clocking in elsewhere still closes the live clock.

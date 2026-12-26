@@ -745,6 +745,33 @@ pub fn insert_capture(
     }
 }
 
+/// Insert `subtree` (a heading-led text block, e.g. the archived text
+/// from `ops::archive_subtree`) into `doc_text` under the headline
+/// named `heading`, releveled as the heading's child. The subtree
+/// lands as the heading's last child, at the end of its subtree —
+/// the Emacs `org-archive` placement for a `::Heading` location. A
+/// missing heading is created at the end of the document (level 1).
+/// Headline matching is exact, as for capture targets.
+pub fn insert_under_heading(
+    doc_text: &str,
+    cfg: &CoreConfig,
+    heading: &str,
+    subtree: &str,
+) -> String {
+    let expanded = Expanded {
+        text: subtree.to_string(),
+        cursor: None,
+        prompts: Vec::new(),
+    };
+    insert_capture(
+        doc_text,
+        cfg,
+        &CaptureTarget::Headline(heading.to_string()),
+        &expanded,
+    )
+    .text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1098,5 +1125,33 @@ mod tests {
         let e = expand("* TODO new thing", &ctx()).unwrap();
         let out = insert_capture(src, &cfg, &CaptureTarget::Headline("INBOX".into()), &e);
         assert_eq!(out.text, "* Inbox\nold\n\n* INBOX\n** TODO new thing\n");
+    }
+
+    #[test]
+    fn insert_under_heading_existing_missing_and_nested() {
+        let cfg = CoreConfig::default();
+        let subtree = "* TODO Old\nbody\n";
+
+        // Existing level-1 heading: last child, releveled to level 2.
+        let out = insert_under_heading("* Archive\n", &cfg, "Archive", subtree);
+        assert_eq!(out, "* Archive\n\n** TODO Old\nbody\n");
+
+        // Missing heading: created at level 1 at EOF, subtree level 2.
+        let out = insert_under_heading("* Other\n", &cfg, "Archive", subtree);
+        assert_eq!(out, "* Other\n\n* Archive\n** TODO Old\nbody\n");
+
+        // Nested heading: subtree releveled below it, before the next
+        // top-level headline.
+        let doc = "* Top\n** Archive\nold\n* Next\n";
+        let out = insert_under_heading(doc, &cfg, "Archive", subtree);
+        assert_eq!(out, "* Top\n** Archive\nold\n\n*** TODO Old\nbody\n* Next\n");
+
+        // Empty archive document.
+        let out = insert_under_heading("", &cfg, "Archive", subtree);
+        assert_eq!(out, "* Archive\n** TODO Old\nbody\n");
+
+        // Exact matching: a differently-cased heading is missing.
+        let out = insert_under_heading("* archive\n", &cfg, "Archive", subtree);
+        assert_eq!(out, "* archive\n\n* Archive\n** TODO Old\nbody\n");
     }
 }
