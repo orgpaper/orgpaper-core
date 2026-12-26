@@ -455,6 +455,13 @@ pub struct Entry {
     /// entry's own section, when one is running.
     #[serde(default)]
     pub running_clock: Option<TimestampData>,
+    /// Resolved agenda category, computed once at extraction:
+    /// effective `:CATEGORY:` property (own or inherited), else the
+    /// file's `#+CATEGORY:`, else the file stem (`"General"` when the
+    /// path has none). Consumers (matcher, agenda display) read this
+    /// directly instead of re-walking the chain.
+    #[serde(default)]
+    pub category: String,
 }
 
 impl Entry {
@@ -619,6 +626,7 @@ pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Ent
             properties,
             properties_inherited: Vec::new(),
             doc_priority_default: None,
+            category: String::new(),
         };
         pairs.push((task, entry));
         let _ = range; // entry_range above carries subtree bounds
@@ -677,6 +685,26 @@ pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Ent
                 e.properties_inherited.push((key.clone(), val));
             }
         }
+        // Resolve the category once, here, so matcher and display
+        // paths stay dumb lookups (Emacs chain: :CATEGORY: property,
+        // file #+CATEGORY:, file stem).
+        e.category = e
+            .effective_property("CATEGORY")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .map(|v| v.to_string())
+            .or_else(|| {
+                doc.category()
+                    .map(|c| c.trim())
+                    .filter(|c| !c.is_empty())
+                    .map(|c| c.to_string())
+            })
+            .unwrap_or_else(|| {
+                file.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "General".to_string())
+            });
     }
     pairs.into_iter().map(|(_, e)| e).collect()
 }

@@ -23,6 +23,7 @@ Reference for =model.rs=, =ops.rs=, =config.rs= - the domain layer between the o
 | =properties_inherited=                   | orgcst inherited-property walk      | parent drawers plus =#+PROPERTY:= file defaults and =KEY+= accumulation                   |
 | =doc_priority_default=                   | document =#+PRIORITIES:= line       | effective default for cookie-less entries, ahead of config                               |
 | =running_clock=                          | open =CLOCK:= line in the entry     | =None= means no clock is running; =clock_in= closes any running clock first              |
+| =category=                               | resolved once at extraction         | effective =:CATEGORY:= property, else file =#+CATEGORY:=, else file stem; matcher and agenda display read it directly |
 
 Everything that is not a heading task - paragraphs, lists, footnotes, quote/verse/special blocks, tables as structures, drawers other than PROPERTIES - does not enter the model at all. Table cells are reached only through =table.rs= grids when an operation targets a table (see =docs/table.org=).
 

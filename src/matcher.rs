@@ -14,7 +14,8 @@
 //!   optionally starred `<*` … to require the property present).
 //!   Special keys: `TODO` (value may list states with `|`),
 //!   `PRIORITY` (by rank), `LEVEL`, `EFFORT` (by duration),
-//!   `SCHEDULED`/`DEADLINE` (quoted `"<date>"`, by date);
+//!   `SCHEDULED`/`DEADLINE` (quoted `"<date>"`, by date),
+//!   `CATEGORY` (the entry's resolved category);
 //! * a trailing `/TODOEXPR` (legacy form: `work/WAITING`,
 //!   `work/!-WAITING-NEXT`) desugars to TODO tests.
 //!
@@ -368,6 +369,10 @@ fn prop_matches(
                 _ => false,
             }
         }
+        // Resolved once at extraction (model.rs); the matcher only
+        // compares. Always present (file-stem fallback), so a starred
+        // test degenerates to the plain comparison.
+        "CATEGORY" => op.test_ord(e.category.as_str().cmp(vs)),
         _ => {
             let lhs = e.effective_property(key);
             if starred && lhs.is_none() {
@@ -405,7 +410,7 @@ fn special_prop_string(
         "EFFORT" => e.effective_effort().map(|s| s.to_string()),
         "SCHEDULED" => e.scheduled.as_ref().map(|t| t.date.clone()),
         "DEADLINE" => e.deadline.as_ref().map(|t| t.date.clone()),
-        "CATEGORY" => None,
+        "CATEGORY" => Some(e.category.clone()),
         other => e.effective_property(other).map(|s| s.to_string()),
     }
 }
@@ -953,5 +958,52 @@ mod tests {
         assert_eq!(parse_duration_minutes("45"), Some(45));
         assert_eq!(parse_duration_minutes(""), None);
         assert_eq!(parse_duration_minutes("soon"), None);
+    }
+
+    #[test]
+    fn category_chain_property_file_and_stem() {
+        // B2.1: the category is resolved once at extraction into
+        // Entry.category (own/inherited :CATEGORY: property, else the
+        // file's #+CATEGORY:, else the file stem); the matcher only
+        // compares against it.
+        let cfg = CoreConfig::default();
+        let src = "\
+#+CATEGORY: filecat
+* TODO Own prop
+:PROPERTIES:
+:CATEGORY: owncat
+:END:
+* TODO Inherited prop parent
+:PROPERTIES:
+:CATEGORY: parentcat
+:END:
+** TODO Kid inherits
+* TODO Plain in filecat file
+";
+        let es = parse_entries(src, Path::new("notes.org"), &cfg);
+        let by_title = |t: &str| es.iter().find(|e| e.title == t).unwrap().category.clone();
+        assert_eq!(by_title("Own prop"), "owncat");
+        assert_eq!(by_title("Kid inherits"), "parentcat");
+        assert_eq!(by_title("Plain in filecat file"), "filecat");
+
+        // No property, no #+CATEGORY:: file stem.
+        let es = parse_entries("* TODO T\n", Path::new("work.org"), &cfg);
+        assert_eq!(es[0].category, "work");
+
+        for (expr, hit) in [
+            ("+CATEGORY=\"owncat\"", true),
+            ("CATEGORY={own}", true),
+            ("CATEGORY<>\"owncat\"", false),
+        ] {
+            let src_es = parse_entries(src, Path::new("notes.org"), &cfg);
+            let m = AgendaMatcher::compile(expr).unwrap();
+            let t = titles(&src_es, &m, &cfg);
+            assert_eq!(t.contains(&"Own prop".to_string()), hit, "{expr}: {t:?}");
+        }
+        let m = AgendaMatcher::compile("CATEGORY={^filecat$}").unwrap();
+        let t = titles(&es, &m, &cfg);
+        assert!(t.is_empty(), "{t:?}");
+        let m = AgendaMatcher::compile("CATEGORY=\"work\"").unwrap();
+        assert_eq!(titles(&es, &m, &cfg), vec!["T".to_string()]);
     }
 }
