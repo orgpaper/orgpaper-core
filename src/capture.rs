@@ -668,19 +668,20 @@ pub fn insert_capture(
         body.push('\n');
     }
     let doc = orgcst::parse_with(doc_text, &cfg.parse_config());
+    // Headline targets match exactly (after trimming), as in Emacs:
+    // "INBOX" and "Inbox" are different headlines. The found flag is
+    // reused below for the created-headline splice instead of
+    // scanning the outlines a second time.
+    let mut headline_found = false;
     let (insert_at, headline_level) = match target {
         CaptureTarget::Eof => (doc_text.len(), None),
         CaptureTarget::Headline(title) => {
             let found = doc.outlines().find(|o| {
-                o.heading()
-                    .title()
-                    .text()
-                    .to_string()
-                    .trim()
-                    .eq_ignore_ascii_case(title.trim())
+                o.heading().title().text().to_string().trim() == title.trim()
             });
             match found {
                 Some(o) => {
+                    headline_found = true;
                     let lvl = o.level();
                     let end = u32::from(o.subtree_range().end()) as usize;
                     (end, Some(lvl + 1))
@@ -720,15 +721,7 @@ pub fn insert_capture(
     // When the target headline had to be created, splice it in first.
     let mut pre_headline = String::new();
     if let CaptureTarget::Headline(title) = target {
-        let exists = doc.outlines().any(|o| {
-            o.heading()
-                .title()
-                .text()
-                .to_string()
-                .trim()
-                .eq_ignore_ascii_case(title.trim())
-        });
-        if !exists {
+        if !headline_found {
             let head = format!("* {}\n", title.trim());
             // Level created is 1; the entry body above was leveled to 2
             // relative to a level-1 parent.
@@ -1079,5 +1072,31 @@ mod tests {
         let e = expand("plain note", &ctx()).unwrap();
         let out = insert_capture(src, &cfg, &CaptureTarget::Headline("Inbox".into()), &e);
         assert_eq!(out.text, "* Inbox\nold\nplain note\n");
+    }
+
+    #[test]
+    fn headline_targets_match_exactly_not_case_insensitively() {
+        // B2.8: with both "Inbox" and "INBOX" present, the exact one
+        // wins; with only one present, a differently-cased target
+        // creates a new headline instead of capturing into it.
+        let cfg = CoreConfig::default();
+        let src = "* Inbox\nfirst\n* INBOX\nsecond\n";
+        let e = expand("* TODO new thing", &ctx()).unwrap();
+        let out = insert_capture(src, &cfg, &CaptureTarget::Headline("INBOX".into()), &e);
+        assert!(
+            out.text.contains("* INBOX\nsecond\n\n** TODO new thing"),
+            "{}",
+            out.text
+        );
+        assert!(
+            !out.text.contains("first\n\n** TODO new thing"),
+            "{}",
+            out.text
+        );
+
+        let src = "* Inbox\nold\n";
+        let e = expand("* TODO new thing", &ctx()).unwrap();
+        let out = insert_capture(src, &cfg, &CaptureTarget::Headline("INBOX".into()), &e);
+        assert_eq!(out.text, "* Inbox\nold\n\n* INBOX\n** TODO new thing\n");
     }
 }

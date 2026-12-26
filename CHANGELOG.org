@@ -17,6 +17,7 @@ The file is written in Org syntax, like the rest of the project documentation (=
 - =clock_out_when_done= now clocks out only when a state change enters a done state, as in Emacs. Previously any state change (for example =TODO= to =NEXT=) closed the running clock.
 - Exclusive =#+TAGS:= group enforcement in =set_tags= matches tag names literally again. The previous =@= stripping meant =@office= did not satisfy its own ={ @office @home }= group, while =@phone= falsely satisfied a plain =phone= member. Behavior change: entries that relied on the cross-match now keep both tags.
 - =Entry= gains a resolved =category= field: effective =:CATEGORY:= property, else the file's =#+CATEGORY:=, else the file stem, computed once at extraction. The agenda matcher now answers =CATEGORY= tests (value and regexp forms) from it instead of always failing, and custom agenda commands using =CATEGORY= are no longer silently empty.
+- Capture headline targets now match the headline title exactly (after trimming), as in Emacs. Previously the match was case-insensitive, so a file with both =Inbox= and =INBOX= captured into the first; a differently-cased target now creates its headline at the end of the file.
 
 ** [[compare:v0.5.0...v0.5.1][0.5.1]] -- 2026-12-25
 
