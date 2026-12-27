@@ -22,7 +22,7 @@ use orgcst::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::CoreConfig;
-use crate::ops::{Edited, OpError};
+use crate::ops::{Chain, Edited, OpError};
 
 pub type TableResult<T> = Result<T, OpError>;
 
@@ -68,12 +68,6 @@ fn table_ref(doc: &Document, table_start: usize) -> TableResult<(Table, NodeRef)
         .or_else(|| table_at(doc, table_start))
         .ok_or_else(|| OpError::Invalid("no table at offset".into()))?;
     Ok((table.clone(), NodeRef::of(&table)))
-}
-
-fn apply_op(text: &str, cfg: &CoreConfig, op: &Operation) -> TableResult<String> {
-    let doc = parse(text, cfg);
-    let edits = orgcst::compile(&doc, op).map_err(|e| OpError::Org(e.to_string()))?;
-    Ok(doc.apply(&edits).write().to_string())
 }
 
 /// One data row of the grid model.
@@ -180,8 +174,7 @@ pub fn align_table(text: &str, cfg: &CoreConfig, start: usize) -> TableResult<Ed
     let edits = doc
         .align_table(tref, &layouts, &measure)
         .map_err(|e| OpError::Org(e.to_string()))?;
-    let new = doc.apply(&edits).write().to_string();
-    Ok(Edited::from_texts(text, new))
+    Ok(Edited::from_hops(text, vec![edits]))
 }
 
 /// Insert a row before/after the given all-rows index (`usize::MAX` appends).
@@ -214,20 +207,21 @@ pub fn insert_row(
         .iter()
         .map(|c| orgcst::escape_cell(c).into_owned())
         .collect();
-    let new = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::InsertTableRow {
             at: dest,
             row: TableRowInput::Cells(escaped),
         },
     )?;
-    let mut edited = Edited::from_texts(text, new);
     // Keep the table aligned like Emacs does after structural edits.
-    if let Ok(aligned) = align_table(&edited.text, cfg, table_start) {
-        edited = Edited::from_texts(text, aligned.text);
+    if let Ok(aligned) = align_table(chain.text(), cfg, table_start) {
+        for es in aligned.hops {
+            chain.push(es);
+        }
     }
-    Ok(edited)
+    Ok(chain.finish(text))
 }
 
 pub fn insert_rule_row(
@@ -242,15 +236,15 @@ pub fn insert_rule_row(
         .rows()
         .nth(after_row)
         .ok_or_else(|| OpError::Invalid("row index out of range".into()))?;
-    let new = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::InsertTableRow {
             at: TableRowDest::After(NodeRef::of(&row)),
             row: TableRowInput::Rule,
         },
     )?;
-    Ok(Edited::from_texts(text, new))
+    Ok(chain.finish(text))
 }
 
 pub fn delete_row(
@@ -261,8 +255,9 @@ pub fn delete_row(
 ) -> TableResult<Edited> {
     let doc = parse(text, cfg);
     let target = row_ref(&doc, table_start, row)?;
-    let new = apply_op(text, cfg, &Operation::DeleteTableRow { target })?;
-    Ok(Edited::from_texts(text, new))
+    let mut chain = Chain::new(text);
+    chain.push_op(cfg, &Operation::DeleteTableRow { target })?;
+    Ok(chain.finish(text))
 }
 
 pub fn insert_column(
@@ -273,12 +268,9 @@ pub fn insert_column(
 ) -> TableResult<Edited> {
     let doc = parse(text, cfg);
     let (_, tref) = table_ref(&doc, table_start)?;
-    let new = apply_op(
-        text,
-        cfg,
-        &Operation::InsertTableColumn { target: tref, at },
-    )?;
-    Ok(Edited::from_texts(text, new))
+    let mut chain = Chain::new(text);
+    chain.push_op(cfg, &Operation::InsertTableColumn { target: tref, at })?;
+    Ok(chain.finish(text))
 }
 
 pub fn delete_column(
@@ -289,15 +281,15 @@ pub fn delete_column(
 ) -> TableResult<Edited> {
     let doc = parse(text, cfg);
     let (_, tref) = table_ref(&doc, table_start)?;
-    let new = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::DeleteTableColumn {
             target: tref,
             column,
         },
     )?;
-    Ok(Edited::from_texts(text, new))
+    Ok(chain.finish(text))
 }
 
 pub fn move_column(
@@ -309,8 +301,8 @@ pub fn move_column(
 ) -> TableResult<Edited> {
     let doc = parse(text, cfg);
     let (_, tref) = table_ref(&doc, table_start)?;
-    let new = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::MoveTableColumn {
             target: tref,
@@ -318,7 +310,7 @@ pub fn move_column(
             to,
         },
     )?;
-    Ok(Edited::from_texts(text, new))
+    Ok(chain.finish(text))
 }
 
 pub fn set_cell(
@@ -331,8 +323,8 @@ pub fn set_cell(
 ) -> TableResult<Edited> {
     let doc = parse(text, cfg);
     let target = row_ref(&doc, table_start, row)?;
-    let new = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::SetTableCell {
             target,
@@ -340,7 +332,7 @@ pub fn set_cell(
             text: orgcst::escape_cell(value).into_owned(),
         },
     )?;
-    Ok(Edited::from_texts(text, new))
+    Ok(chain.finish(text))
 }
 
 // ---------------------------------------------------------------------------
@@ -1856,7 +1848,7 @@ pub fn recalc_with_scope(
     }
     // 3) Write back through orgcst (one SetTableCell per changed cell),
     //    then align once.
-    let mut cur = text.to_string();
+    let mut chain = Chain::new(text);
     let changed: Vec<(usize, usize, String)> = {
         // Recompute diffs against the original grid (ctx.rows now holds
         // final values; writes were already applied and drained each
@@ -1875,10 +1867,9 @@ pub fn recalc_with_scope(
         v
     };
     for (addr_row, col, value) in changed {
-        let doc2 = parse(&cur, cfg);
+        let doc2 = parse(chain.text(), cfg);
         let target = row_ref(&doc2, start, addr_row)?;
-        cur = apply_op(
-            &cur,
+        chain.push_op(
             cfg,
             &Operation::SetTableCell {
                 target,
@@ -1887,9 +1878,12 @@ pub fn recalc_with_scope(
             },
         )?;
     }
-    let aligned = align_table(&cur, cfg, start)?;
+    let aligned = align_table(chain.text(), cfg, start)?;
+    for es in aligned.hops {
+        chain.push(es);
+    }
     Ok(RecalcOutcome {
-        edited: Edited::from_texts(text, aligned.text),
+        edited: chain.finish(text),
         warnings,
         had_formulas,
     })

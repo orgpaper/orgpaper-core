@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use orgcst::{AstNode, Headline};
+use orgcst::{AstNode, EditSet, Headline, TextRange, TextSize};
 
 use crate::config::CoreConfig;
 use crate::date::{Date, DateTime, month_short};
@@ -717,7 +717,6 @@ pub fn insert_capture(
     } else {
         ""
     };
-    let mut out = String::with_capacity(prefix.len() + separator.len() + body.len());
     // When the target headline had to be created, splice it in first.
     let mut pre_headline = String::new();
     if let CaptureTarget::Headline(title) = target {
@@ -728,12 +727,24 @@ pub fn insert_capture(
             pre_headline = head;
         }
     }
-    out.push_str(prefix);
-    out.push_str(separator);
-    let base = out.len();
-    out.push_str(&pre_headline);
-    out.push_str(&body);
-    out.push_str(&doc_text[insert_at..]);
+    let base = prefix.len() + separator.len();
+    // One edit replaces the trimmed blank lines at the insertion point
+    // with the separator, the created headline and the body. The
+    // EditSet is only the construction mechanism here: `CaptureInsert`
+    // stays text plus cursor, as no consumer maps positions through a
+    // capture.
+    let mut replacement = String::with_capacity(separator.len() + pre_headline.len() + body.len());
+    replacement.push_str(separator);
+    replacement.push_str(&pre_headline);
+    replacement.push_str(&body);
+    let ts = |n: usize| TextSize::from(u32::try_from(n).unwrap_or(u32::MAX));
+    let edits = EditSet::single(
+        doc_text,
+        TextRange::new(ts(prefix.len()), ts(insert_at)),
+        replacement,
+    )
+    .expect("capture splice range is inside the document by construction");
+    let out = edits.apply_to_text(doc_text);
     let cursor = (base + pre_headline.len()) as i64
         + expanded
             .cursor

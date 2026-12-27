@@ -372,26 +372,26 @@ fn splice_once(
 /// `EditSet` as a hop. Compositions (set-todo with its planning, property
 /// and cookie steps) build their `Edited` through a chain so the hop list
 /// matches the order the steps actually ran in.
-struct Chain {
+pub(crate) struct Chain {
     cur: String,
     hops: Vec<EditSet>,
 }
 
 impl Chain {
-    fn new(text: &str) -> Chain {
+    pub(crate) fn new(text: &str) -> Chain {
         Chain {
             cur: text.to_string(),
             hops: Vec::new(),
         }
     }
 
-    fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         &self.cur
     }
 
     /// Record one hop. Empty edit sets are no-ops and are not recorded.
     /// Applying the hop also validates it against the current text.
-    fn push(&mut self, es: EditSet) {
+    pub(crate) fn push(&mut self, es: EditSet) {
         if es.is_empty() {
             return;
         }
@@ -401,14 +401,14 @@ impl Chain {
         self.hops.push(es);
     }
 
-    fn push_op(&mut self, cfg: &CoreConfig, op: &Operation) -> Result<(), OpError> {
+    pub(crate) fn push_op(&mut self, cfg: &CoreConfig, op: &Operation) -> Result<(), OpError> {
         let (_, es) = apply_op(&self.cur, cfg, op)?;
         self.push(es);
         Ok(())
     }
 
     /// Splice one known range into the current text as a single hop.
-    fn splice(
+    pub(crate) fn splice(
         &mut self,
         range: std::ops::Range<usize>,
         replacement: String,
@@ -418,7 +418,7 @@ impl Chain {
         Ok(())
     }
 
-    fn finish(self, original: &str) -> Edited {
+    pub(crate) fn finish(self, original: &str) -> Edited {
         debug_assert_eq!(replay_hops(original, &self.hops), self.cur);
         Edited::from_hops(original, self.hops)
     }
