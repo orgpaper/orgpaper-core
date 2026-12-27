@@ -1,10 +1,11 @@
 //! Structural operations with Org semantics, over orgcst text edits.
 //!
-//! Every operation is `text -> Edited { text, edits }` where `edits` are
-//! line-granular byte replacements computed by diffing old/new text (orgcst
-//! ops are localized, so diffs stay small). The service applies `text` to
-//! files; the app applies `edits` to its buffer so only touched lines
-//! repaint. Semantic layering on top of orgcst primitives:
+//! Every operation is `text -> Edited { text, hops }` where `hops` are the
+//! orgcst `EditSet`s the operation applied along the way, in order: hop *i*
+//! maps the text after hop *i-1* to the next intermediate text. The service
+//! applies `text` to files; the app maps its caret/selection through the
+//! hop chain and replaces the buffer text. Semantic layering on top of
+//! orgcst primitives:
 //!
 //! * DONE with a repeater flips the entry back (`org-auto-repeat-maybe`):
 //!   dates shift, state returns to the sequence head, CLOSED is removed,
@@ -17,9 +18,9 @@ use std::fmt;
 use std::path::Path;
 
 use orgcst::{
-    AstNode, CheckboxState, ClockInput, CookieValue, Document, Headline, Item, NodeRef, Operation,
-    Outline, PlanningPatch, PropertyEdit, SlotPatch, StatisticsCookie, Task, TextRange, TextSize,
-    TimestampShape, TodoKind,
+    AstNode, Bias, CheckboxState, ClockInput, CookieValue, Document, EditSet, Headline, Item,
+    NodeRef, Operation, Outline, PlanningPatch, PropertyEdit, SlotPatch, StatisticsCookie, Task,
+    TextRange, TextSize, TimestampShape, TodoKind,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -94,29 +95,87 @@ pub struct TextEdit {
     pub replacement: String,
 }
 
-/// Result of an operation: the full new text plus minimal line edits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Result of an operation: the full new text plus the edit chain that
+/// produced it. `hops[i]` maps the text after hop *i-1* to the next
+/// intermediate text; replaying the chain over the original text yields
+/// `text`. `edits` is the legacy line-diff view, kept only until the
+/// line-diff path is removed; new code must use `hops`.
+#[derive(Debug, Clone)]
 pub struct Edited {
     pub text: String,
     pub edits: Vec<TextEdit>,
+    pub hops: Vec<EditSet>,
+}
+
+impl PartialEq for Edited {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+            && self.edits == other.edits
+            && self.hops.len() == other.hops.len()
+            && self
+                .hops
+                .iter()
+                .zip(&other.hops)
+                .all(|(a, b)| a.edits() == b.edits())
+    }
+}
+
+impl Eq for Edited {}
+
+/// Replay a hop chain over `old`, hop by hop.
+fn replay_hops(old: &str, hops: &[EditSet]) -> String {
+    let mut cur = old.to_string();
+    for es in hops {
+        cur = es.apply_to_text(&cur);
+    }
+    cur
 }
 
 impl Edited {
+    /// Legacy constructor: derives line edits by diffing. Transitional;
+    /// prefer [`Edited::from_hops`] with the edit sets the operation
+    /// actually applied.
     pub fn from_texts(old: &str, text: String) -> Edited {
         let edits = diff_edits(old, &text);
-        Edited { text, edits }
+        Edited {
+            text,
+            edits,
+            hops: Vec::new(),
+        }
+    }
+
+    /// Build an `Edited` by replaying `hops` over `old`. Panics if a hop
+    /// was built against a different text than the chain produces.
+    pub fn from_hops(old: &str, hops: Vec<EditSet>) -> Edited {
+        let text = replay_hops(old, &hops);
+        let edits = diff_edits(old, &text);
+        debug_assert_eq!(replay_hops(old, &hops), text);
+        Edited { text, edits, hops }
     }
 
     pub fn unchanged(text: String) -> Edited {
         Edited {
             text,
             edits: Vec::new(),
+            hops: Vec::new(),
         }
     }
 
     /// Map a byte offset in the old text to the new text. `bias_end`
-    /// places offsets at the end of a replaced range after the replacement.
+    /// places offsets at an insertion point or the end of a replaced
+    /// range after the replacement (`Bias::Right`); without it they stay
+    /// before the replacement (`Bias::Left`). When `hops` is present the
+    /// offset is mapped through every hop in order; otherwise the legacy
+    /// line edits are used.
     pub fn map_offset(&self, offset: usize, bias_end: bool) -> usize {
+        if !self.hops.is_empty() {
+            let bias = if bias_end { Bias::Right } else { Bias::Left };
+            let mut off = TextSize::from(u32::try_from(offset).unwrap_or(u32::MAX));
+            for es in &self.hops {
+                off = es.map_offset(off, bias);
+            }
+            return usize::from(off);
+        }
         let mut delta: i64 = 0;
         for e in &self.edits {
             if offset < e.start {
@@ -286,10 +345,83 @@ fn parse(text: &str, cfg: &CoreConfig) -> Document {
     orgcst::parse_with(text, &cfg.parse_config())
 }
 
-fn apply_op(text: &str, cfg: &CoreConfig, op: &Operation) -> Result<String, OpError> {
+fn apply_op(text: &str, cfg: &CoreConfig, op: &Operation) -> Result<(String, EditSet), OpError> {
     let doc = parse(text, cfg);
     let edits = orgcst::compile(&doc, op).map_err(|e| OpError::Org(e.to_string()))?;
-    Ok(doc.apply(&edits).write().to_string())
+    Ok((doc.apply(&edits).write().to_string(), edits))
+}
+
+/// One replacement spliced into `text` by hand (a range the caller already
+/// knows). Returns the new text and the `EditSet` that produces it.
+fn splice_once(
+    text: &str,
+    range: std::ops::Range<usize>,
+    replacement: String,
+) -> Result<(String, EditSet), OpError> {
+    let ts = |n: usize| TextSize::from(u32::try_from(n).unwrap_or(u32::MAX));
+    let edits = EditSet::single(
+        text,
+        TextRange::new(ts(range.start), ts(range.end)),
+        replacement,
+    )
+    .map_err(|e| OpError::Org(e.to_string()))?;
+    Ok((edits.apply_to_text(text), edits))
+}
+
+/// A sequence of steps applied to a working text, recording each step's
+/// `EditSet` as a hop. Compositions (set-todo with its planning, property
+/// and cookie steps) build their `Edited` through a chain so the hop list
+/// matches the order the steps actually ran in.
+struct Chain {
+    cur: String,
+    hops: Vec<EditSet>,
+}
+
+impl Chain {
+    fn new(text: &str) -> Chain {
+        Chain {
+            cur: text.to_string(),
+            hops: Vec::new(),
+        }
+    }
+
+    fn text(&self) -> &str {
+        &self.cur
+    }
+
+    /// Record one hop. Empty edit sets are no-ops and are not recorded.
+    /// Applying the hop also validates it against the current text.
+    fn push(&mut self, es: EditSet) {
+        if es.is_empty() {
+            return;
+        }
+        let next = es.apply_to_text(&self.cur);
+        debug_assert_eq!(replay_hops(&self.cur, std::slice::from_ref(&es)), next);
+        self.cur = next;
+        self.hops.push(es);
+    }
+
+    fn push_op(&mut self, cfg: &CoreConfig, op: &Operation) -> Result<(), OpError> {
+        let (_, es) = apply_op(&self.cur, cfg, op)?;
+        self.push(es);
+        Ok(())
+    }
+
+    /// Splice one known range into the current text as a single hop.
+    fn splice(
+        &mut self,
+        range: std::ops::Range<usize>,
+        replacement: String,
+    ) -> Result<(), OpError> {
+        let (_, es) = splice_once(&self.cur, range, replacement)?;
+        self.push(es);
+        Ok(())
+    }
+
+    fn finish(self, original: &str) -> Edited {
+        debug_assert_eq!(replay_hops(original, &self.hops), self.cur);
+        Edited::from_hops(original, self.hops)
+    }
 }
 
 fn entry_at(doc: &Document, file: &Path, cfg: &CoreConfig, start: usize) -> Result<Entry, OpError> {
@@ -414,27 +546,26 @@ pub fn set_todo_with_note(
     note: Option<&str>,
     now: Now,
 ) -> Result<Edited, OpError> {
-    let original = text.to_string();
-    let mut cur = text.to_string();
+    let mut chain = Chain::new(text);
 
-    let doc = parse(&cur, cfg);
+    let doc = parse(chain.text(), cfg);
     let entry = entry_at(&doc, file, cfg, start)?;
     let old_state = entry.todo.clone();
     let doc_kind = |kw: &str| doc.config().todo_kind(kw) == Some(TodoKind::Done);
     let new_is_done = new_state.map(doc_kind).unwrap_or(false);
     let old_is_done = entry.is_done;
     if old_state.as_deref() == new_state {
-        return Ok(Edited::unchanged(cur));
+        return Ok(Edited::unchanged(chain.cur));
     }
 
     // Clock out only when entering a done state
     // (`org-clock-out-when-done`); other transitions leave a running
     // clock alone.
     if cfg.clock_out_when_done && new_is_done {
-        cur = close_open_clock_in(&cur, cfg, start, now)?;
+        close_open_clock_in(&mut chain, cfg, start, now)?;
     }
 
-    let doc2 = parse(&cur, cfg);
+    let doc2 = parse(chain.text(), cfg);
     let entry2 = entry_at(&doc2, file, cfg, start)?;
     let has_repeater = [entry2.scheduled.as_ref(), entry2.deadline.as_ref()]
         .into_iter()
@@ -475,14 +606,13 @@ pub fn set_todo_with_note(
                 None => SlotPatch::Keep,
             }
         };
-        let tref = task_ref(&parse(&cur, cfg), start)?;
+        let tref = task_ref(&parse(chain.text(), cfg), start)?;
         let patch = planning_patch(
             shift(&entry2.scheduled, true),
             shift(&entry2.deadline, false),
             SlotPatch::Clear,
         );
-        cur = apply_op(
-            &cur,
+        chain.push_op(
             cfg,
             &Operation::SetPlanning {
                 target: NodeRef::of(&tref),
@@ -490,9 +620,8 @@ pub fn set_todo_with_note(
             },
         )?;
         let target_for_log = target.clone();
-        let tref = task_ref(&parse(&cur, cfg), start)?;
-        cur = apply_op(
-            &cur,
+        let tref = task_ref(&parse(chain.text(), cfg), start)?;
+        chain.push_op(
             cfg,
             &Operation::SetTodoState {
                 target: NodeRef::of(&tref),
@@ -500,11 +629,17 @@ pub fn set_todo_with_note(
             },
         )?;
         if cfg.log_repeat {
-            cur = set_property_inner(&cur, cfg, start, "LAST_REPEAT", Some(&now.stamp(false)))?;
+            let (_, es) = set_property_op(
+                chain.text(),
+                cfg,
+                start,
+                "LAST_REPEAT",
+                Some(&now.stamp(false)),
+            )?;
+            chain.push(es);
         }
         // The flip back to an active state changes done counts too.
-        let refreshed = update_statistics_cookies(&cur, cfg)?;
-        let mut final_text = refreshed.text;
+        update_statistics_cookies_chain(&mut chain, cfg)?;
         if note.is_some() || cfg.log_state_time {
             let width = seq
                 .all_keywords()
@@ -512,8 +647,8 @@ pub fn set_todo_with_note(
                 .map(|k| k.chars().count())
                 .max()
                 .unwrap_or(0);
-            final_text = insert_state_log(
-                &final_text,
+            insert_state_log(
+                &mut chain,
                 cfg,
                 start,
                 old_state.as_deref(),
@@ -521,9 +656,9 @@ pub fn set_todo_with_note(
                 now,
                 note,
                 width,
-            );
+            )?;
         }
-        return Ok(Edited::from_texts(&original, final_text));
+        return Ok(chain.finish(text));
     }
 
     // Normal transition: maintain CLOSED, then set the keyword.
@@ -543,9 +678,8 @@ pub fn set_todo_with_note(
         patch.closed = SlotPatch::Clear;
     }
     if patch.closed != SlotPatch::Keep {
-        let tref = task_ref(&parse(&cur, cfg), start)?;
-        cur = apply_op(
-            &cur,
+        let tref = task_ref(&parse(chain.text(), cfg), start)?;
+        chain.push_op(
             cfg,
             &Operation::SetPlanning {
                 target: NodeRef::of(&tref),
@@ -553,9 +687,8 @@ pub fn set_todo_with_note(
             },
         )?;
     }
-    let tref = task_ref(&parse(&cur, cfg), start)?;
-    cur = apply_op(
-        &cur,
+    let tref = task_ref(&parse(chain.text(), cfg), start)?;
+    chain.push_op(
         cfg,
         &Operation::SetTodoState {
             target: NodeRef::of(&tref),
@@ -564,8 +697,7 @@ pub fn set_todo_with_note(
     )?;
     // Any transition to/from a done state (incl. intermediate states
     // that are neither) refreshes statistics cookies in the buffer.
-    let refreshed = update_statistics_cookies(&cur, cfg)?;
-    let mut final_text = refreshed.text;
+    update_statistics_cookies_chain(&mut chain, cfg)?;
     // State-change logging: a LOGBOOK line when a note was supplied,
     // the keywords carry `!`/`@` marks, or `log_state_time` is on.
     let seqs = doc2.config().todo_sequences();
@@ -582,8 +714,8 @@ pub fn set_todo_with_note(
             .map(|k| k.chars().count())
             .max()
             .unwrap_or(0);
-        final_text = insert_state_log(
-            &final_text,
+        insert_state_log(
+            &mut chain,
             cfg,
             start,
             old_state.as_deref(),
@@ -591,9 +723,9 @@ pub fn set_todo_with_note(
             now,
             note,
             width,
-        );
+        )?;
     }
-    Ok(Edited::from_texts(&original, final_text))
+    Ok(chain.finish(text))
 }
 
 /// Insert `- State "NEW" from "OLD" [stamp] \` (plus indented note
@@ -603,7 +735,7 @@ pub fn set_todo_with_note(
 /// names are padded to `width` so the stamps align, as
 /// `org-add-log-setup` writes them.
 fn insert_state_log(
-    text: &str,
+    chain: &mut Chain,
     cfg: &CoreConfig,
     start: usize,
     old: Option<&str>,
@@ -611,7 +743,7 @@ fn insert_state_log(
     now: Now,
     note: Option<&str>,
     width: usize,
-) -> String {
+) -> Result<(), OpError> {
     let new_s = new.unwrap_or("");
     let old_s = old.unwrap_or("");
     let pad = |s: &str| " ".repeat(width.saturating_sub(s.chars().count()) + 1);
@@ -629,13 +761,19 @@ fn insert_state_log(
         }
     }
 
-    insert_log_block(text, cfg, start, &block)
+    insert_log_block(chain, cfg, start, &block)
 }
 
 /// Insert a pre-built LOGBOOK block as the newest item(s) of the
 /// entry at `start`, creating the drawer when absent (see
 /// `insert_state_log` for placement rules).
-fn insert_log_block(text: &str, cfg: &CoreConfig, start: usize, block: &str) -> String {
+fn insert_log_block(
+    chain: &mut Chain,
+    cfg: &CoreConfig,
+    start: usize,
+    block: &str,
+) -> Result<(), OpError> {
+    let text = chain.text().to_string();
     // Placement follows orgcst's view of the entry, like `clock_in`:
     // an existing LOGBOOK drawer anywhere in the entry's own section
     // (after body text or another drawer included) receives the
@@ -645,7 +783,7 @@ fn insert_log_block(text: &str, cfg: &CoreConfig, start: usize, block: &str) -> 
     // drawer before a lowercase planning line, and glue `:LOGBOOK:`
     // onto a final line without a newline.
     let off = |ip: orgcst::InsertPoint| u32::from(ip.offset()) as usize;
-    let doc = parse(text, cfg);
+    let doc = parse(&text, cfg);
     let (at, payload): (usize, String) = match task_at(&doc, start) {
         Some(task) => match task.drawer("LOGBOOK") {
             Some(d) => (off(d.log_prepend_insert_point()), block.to_string()),
@@ -672,14 +810,14 @@ fn insert_log_block(text: &str, cfg: &CoreConfig, start: usize, block: &str) -> 
         }
     };
     let at = at.min(text.len());
-    let mut out = String::with_capacity(text.len() + payload.len() + 1);
-    out.push_str(&text[..at]);
-    if at > 0 && !text[..at].ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str(&payload);
-    out.push_str(&text[at..]);
-    out
+    // A final line without a newline gets one before the payload; the
+    // newline is part of the inserted replacement, not a separate edit.
+    let payload = if at > 0 && !text[..at].ends_with('\n') {
+        format!("\n{payload}")
+    } else {
+        payload
+    };
+    chain.splice(at..at, payload)
 }
 
 /// Cycle to the next TODO state in the entry's sequence (last wraps to
@@ -787,15 +925,15 @@ pub fn set_priority(
     priority: Option<Priority>,
 ) -> Result<Edited, OpError> {
     let tref = task_ref(&parse(text, cfg), start)?;
-    let new = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::SetPriority {
             target: NodeRef::of(&tref),
             priority: priority.map(Priority::to_atom),
         },
     )?;
-    Ok(Edited::from_texts(text, new))
+    Ok(chain.finish(text))
 }
 
 /// Replace the entry's own headline tags, then re-pad the tag group to the
@@ -842,8 +980,8 @@ pub fn set_tags(
     }
     let tags: &[String] = &adjusted;
     let tref = task_ref(&parse(text, cfg), start)?;
-    let mut new = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::SetTags {
             target: NodeRef::of(&tref),
@@ -851,22 +989,24 @@ pub fn set_tags(
         },
     )?;
     if cfg.align_tags_column.is_some() && !tags.is_empty() {
-        new = align_tags_at(&new, start, cfg);
+        align_tags_at(&mut chain, start, cfg)?;
     }
-    Ok(Edited::from_texts(text, new))
+    Ok(chain.finish(text))
 }
 
-fn align_tags_at(text: &str, start: usize, cfg: &CoreConfig) -> String {
+fn align_tags_at(chain: &mut Chain, start: usize, cfg: &CoreConfig) -> Result<(), OpError> {
     let Some(col) = cfg.align_tags_column else {
-        return text.to_string();
+        return Ok(());
     };
+    let text_owned = chain.text().to_string();
+    let text = &text_owned;
     let target_end = (if col < 0 { -col } else { col } as usize).saturating_sub(1);
     let Some(line_start) = text[..start.min(text.len())]
         .rfind('\n')
         .map(|i| i + 1)
         .or(Some(0))
     else {
-        return text.to_string();
+        return Ok(());
     };
     let line_end = text[line_start..]
         .find('\n')
@@ -875,7 +1015,7 @@ fn align_tags_at(text: &str, start: usize, cfg: &CoreConfig) -> String {
     let line = &text[line_start..line_end];
     let trimmed_end = line.trim_end();
     if !trimmed_end.ends_with(':') {
-        return text.to_string();
+        return Ok(());
     }
     // Tag group = trailing run of tag chars and colons.
     let tag_ok = |c: char| c == ':' || c.is_alphanumeric() || matches!(c, '_' | '@' | '#' | '%');
@@ -888,7 +1028,7 @@ fn align_tags_at(text: &str, start: usize, cfg: &CoreConfig) -> String {
         }
     }
     if gs == 0 || trimmed_end.as_bytes().get(gs.wrapping_sub(1)) != Some(&b' ') {
-        return text.to_string();
+        return Ok(());
     }
     let tags_str = &trimmed_end[gs..];
     let prefix = trimmed_end[..gs].trim_end();
@@ -896,16 +1036,11 @@ fn align_tags_at(text: &str, start: usize, cfg: &CoreConfig) -> String {
     let tags_w = UnicodeWidthStr::width(tags_str);
     let want_end = target_end;
     if prefix_w + tags_w + 1 > want_end {
-        return text.to_string();
+        return Ok(());
     }
     let pad = want_end - prefix_w - tags_w;
-    let mut out = String::with_capacity(text.len());
-    out.push_str(&text[..line_start]);
-    out.push_str(prefix);
-    out.push_str(&" ".repeat(pad));
-    out.push_str(tags_str);
-    out.push_str(&text[line_end..]);
-    out
+    let replacement = format!("{prefix}{}{tags_str}", " ".repeat(pad));
+    chain.splice(line_start..line_end, replacement)
 }
 
 /// Patch planning slots (`SCHEDULED:`/`DEADLINE:`/`CLOSED:`).
@@ -919,15 +1054,15 @@ pub fn set_planning(
 ) -> Result<Edited, OpError> {
     let tref = task_ref(&parse(text, cfg), start)?;
     let patch = planning_patch(scheduled, deadline, closed);
-    let new = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::SetPlanning {
             target: NodeRef::of(&tref),
             patch: Box::new(patch),
         },
     )?;
-    Ok(Edited::from_texts(text, new))
+    Ok(chain.finish(text))
 }
 
 /// Which planning slot `shift_planning` moves.
@@ -987,8 +1122,9 @@ pub fn add_note(
     if block.is_empty() {
         return Ok(Edited::unchanged(text.to_string()));
     }
-    let new = insert_log_block(text, cfg, start, &block);
-    Ok(Edited::from_texts(text, new))
+    let mut chain = Chain::new(text);
+    insert_log_block(&mut chain, cfg, start, &block)?;
+    Ok(chain.finish(text))
 }
 
 fn set_property_inner(
@@ -998,6 +1134,16 @@ fn set_property_inner(
     key: &str,
     value: Option<&str>,
 ) -> Result<String, OpError> {
+    Ok(set_property_op(text, cfg, start, key, value)?.0)
+}
+
+fn set_property_op(
+    text: &str,
+    cfg: &CoreConfig,
+    start: usize,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(String, EditSet), OpError> {
     let tref = task_ref(&parse(text, cfg), start)?;
     let edit = match value {
         Some(v) => PropertyEdit::Set {
@@ -1025,8 +1171,8 @@ pub fn set_property(
     key: &str,
     value: Option<&str>,
 ) -> Result<Edited, OpError> {
-    let new = set_property_inner(text, cfg, start, key, value)?;
-    Ok(Edited::from_texts(text, new))
+    let (_, es) = set_property_op(text, cfg, start, key, value)?;
+    Ok(Edited::from_hops(text, vec![es]))
 }
 
 /// Toggle the checkbox of the smallest list item containing `offset`
@@ -1053,16 +1199,16 @@ pub fn toggle_checkbox(text: &str, cfg: &CoreConfig, offset: usize) -> Result<Ed
     let doc = parse(text, cfg);
     let _off = TextSize::from(offset as u32);
     let item = smallest_item_at(&doc, offset)?;
-    let mut cur = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::ToggleCheckbox {
             target: NodeRef::of(&item),
         },
     )?;
-    cur = propagate_item_checkboxes(&cur, cfg);
-    let refreshed = update_statistics_cookies(&cur, cfg)?;
-    Ok(Edited::from_texts(text, refreshed.text))
+    propagate_item_checkboxes(&mut chain, cfg);
+    update_statistics_cookies_chain(&mut chain, cfg)?;
+    Ok(chain.finish(text))
 }
 
 /// Binary checkbox toggle for GUI clicks: `[X]` becomes `[ ]`,
@@ -1081,17 +1227,17 @@ pub fn toggle_checkbox_binary(
     } else {
         CheckboxState::Checked
     };
-    let mut cur = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::SetCheckbox {
             target: NodeRef::of(&item),
             state: Some(target),
         },
     )?;
-    cur = propagate_item_checkboxes(&cur, cfg);
-    let refreshed = update_statistics_cookies(&cur, cfg)?;
-    Ok(Edited::from_texts(text, refreshed.text))
+    propagate_item_checkboxes(&mut chain, cfg);
+    update_statistics_cookies_chain(&mut chain, cfg)?;
+    Ok(chain.finish(text))
 }
 
 /// Partial-state toggle for Shift+click: `[ ]`/`[X]` become `[-]`,
@@ -1108,29 +1254,33 @@ pub fn toggle_checkbox_partial(
     } else {
         CheckboxState::Partial
     };
-    let mut cur = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::SetCheckbox {
             target: NodeRef::of(&item),
             state: Some(target),
         },
     )?;
-    cur = propagate_item_checkboxes(&cur, cfg);
-    let refreshed = update_statistics_cookies(&cur, cfg)?;
-    Ok(Edited::from_texts(text, refreshed.text))
+    propagate_item_checkboxes(&mut chain, cfg);
+    update_statistics_cookies_chain(&mut chain, cfg)?;
+    Ok(chain.finish(text))
 }
 
 /// Recompute every statistics cookie in the document (Emacs
 /// `org-update-statistics-cookies` over the whole buffer; callers pass a
 /// single-entry slice of work by editing just that region beforehand when
-/// they need locality — the line diff keeps the result minimal anyway).
+/// they need locality — the hops keep the result minimal anyway).
 pub fn update_statistics_cookies(text: &str, cfg: &CoreConfig) -> Result<Edited, OpError> {
-    let original = text.to_string();
-    let mut cur = text.to_string();
+    let mut chain = Chain::new(text);
+    update_statistics_cookies_chain(&mut chain, cfg)?;
+    Ok(chain.finish(text))
+}
+
+fn update_statistics_cookies_chain(chain: &mut Chain, cfg: &CoreConfig) -> Result<(), OpError> {
     // Process cookies from the end so earlier offsets stay valid.
     loop {
-        let doc = parse(&cur, cfg);
+        let doc = parse(chain.text(), cfg);
         let cookies: Vec<StatisticsCookie> = doc.map().collect();
         // Find the last cookie whose computed value differs.
         let mut todo: Option<(usize, CookieValue)> = None;
@@ -1143,7 +1293,7 @@ pub fn update_statistics_cookies(text: &str, cfg: &CoreConfig) -> Result<Edited,
             }
         }
         let Some((start, value)) = todo else { break };
-        let doc = parse(&cur, cfg);
+        let doc = parse(chain.text(), cfg);
         let Some(cookie) = doc
             .map::<StatisticsCookie>()
             .find(|c| u32::from(c.range().start()) as usize == start)
@@ -1151,8 +1301,7 @@ pub fn update_statistics_cookies(text: &str, cfg: &CoreConfig) -> Result<Edited,
             break;
         };
         let _ = off_unused(cookie.range());
-        cur = apply_op(
-            &cur,
+        chain.push_op(
             cfg,
             &Operation::SetCookie {
                 target: NodeRef::of(&cookie),
@@ -1161,7 +1310,7 @@ pub fn update_statistics_cookies(text: &str, cfg: &CoreConfig) -> Result<Edited,
         )?;
         let _ = TextSize::from(0);
     }
-    Ok(Edited::from_texts(&original, cur))
+    Ok(())
 }
 
 fn off_unused(r: TextRange) {
@@ -1305,12 +1454,11 @@ fn percent(done: u32, total: u32) -> u32 {
     }
 }
 
-fn propagate_item_checkboxes(text: &str, cfg: &CoreConfig) -> String {
-    let mut cur = text.to_string();
+fn propagate_item_checkboxes(chain: &mut Chain, cfg: &CoreConfig) {
     // Deepest items first (smallest ranges last in iteration order here:
     // sort ascending by span gives children before parents).
     for _ in 0..64 {
-        let doc = parse(&cur, cfg);
+        let doc = parse(chain.text(), cfg);
         let mut items: Vec<Item> = doc.map().collect();
         items.sort_by_key(|it| {
             let r = it.range();
@@ -1337,23 +1485,23 @@ fn propagate_item_checkboxes(text: &str, cfg: &CoreConfig) -> String {
             };
             if want != _own {
                 let start = u32::from(item.range().start()) as usize;
-                let doc2 = parse(&cur, cfg);
+                let doc2 = parse(chain.text(), cfg);
                 let Some(it2) = doc2
                     .map::<Item>()
                     .find(|it| u32::from(it.range().start()) as usize == start)
                 else {
                     continue;
                 };
-                if let Ok(next) = apply_op(
-                    &cur,
+                if let Ok((next, es)) = apply_op(
+                    chain.text(),
                     cfg,
                     &Operation::SetCheckbox {
                         target: NodeRef::of(&it2),
                         state: Some(want),
                     },
                 ) {
-                    if next != cur {
-                        cur = next;
+                    if next != chain.text() {
+                        chain.push(es);
                         changed = true;
                     }
                 }
@@ -1363,7 +1511,6 @@ fn propagate_item_checkboxes(text: &str, cfg: &CoreConfig) -> String {
             break;
         }
     }
-    cur
 }
 
 fn clock_input_running(now: Now) -> ClockInput {
@@ -1376,10 +1523,8 @@ fn clock_input_running(now: Now) -> ClockInput {
 /// Clock in on an entry: closes any running clock in the document first
 /// (there is only ever one running clock), then inserts a running CLOCK.
 pub fn clock_in(text: &str, cfg: &CoreConfig, start: usize, now: Now) -> Result<Edited, OpError> {
-    let original = text.to_string();
-    let mut cur = text.to_string();
-    let (next, closed) = close_any_running_clock(&cur, cfg, now)?;
-    cur = next;
+    let mut chain = Chain::new(text);
+    let closed = close_any_running_clock(&mut chain, cfg, now)?;
     // Closing the previous clock rewrites its line in place, which
     // lengthens it: a target entry below it moves by the same delta,
     // so the caller's `start` (in pre-close coordinates) must move
@@ -1388,9 +1533,8 @@ pub fn clock_in(text: &str, cfg: &CoreConfig, start: usize, now: Now) -> Result<
         Some((clock_end, delta)) if clock_end <= start => (start as i64 + delta) as usize,
         _ => start,
     };
-    let tref = task_ref(&parse(&cur, cfg), start)?;
-    cur = apply_op(
-        &cur,
+    let tref = task_ref(&parse(chain.text(), cfg), start)?;
+    chain.push_op(
         cfg,
         &Operation::InsertClock {
             target: NodeRef::of(&tref),
@@ -1398,15 +1542,14 @@ pub fn clock_in(text: &str, cfg: &CoreConfig, start: usize, now: Now) -> Result<
             clock: clock_input_running(now),
         },
     )?;
-    // Refresh cookies: clocking does not change counts, but keep the op
-    // behavior uniform with other structural changes.
-    Ok(Edited::from_texts(&original, cur))
+    Ok(chain.finish(text))
 }
 
 /// Clock out of the entry's running clock, if any.
 pub fn clock_out(text: &str, cfg: &CoreConfig, start: usize, now: Now) -> Result<Edited, OpError> {
-    let new = close_open_clock_in(text, cfg, start, now)?;
-    Ok(Edited::from_texts(text, new))
+    let mut chain = Chain::new(text);
+    close_open_clock_in(&mut chain, cfg, start, now)?;
+    Ok(chain.finish(text))
 }
 
 /// Whether the entry at `start` carries a running (unclosed) CLOCK
@@ -1445,10 +1588,9 @@ pub fn clock_cancel(text: &str, cfg: &CoreConfig, start: usize) -> Result<Edited
         .find('\n')
         .map(|i| line_start + i + 1)
         .unwrap_or(text.len());
-    let mut new = String::with_capacity(text.len());
-    new.push_str(&text[..line_start]);
-    new.push_str(&text[line_end..]);
-    Ok(Edited::from_texts(&original, new))
+    let mut chain = Chain::new(text);
+    chain.splice(line_start..line_end, String::new())?;
+    Ok(chain.finish(text))
 }
 
 /// Delete the entry at `start` with its whole subtree (Emacs
@@ -1461,19 +1603,22 @@ pub fn kill_entry(
     start: usize,
 ) -> Result<Edited, OpError> {
     let _ = file;
-    let original = text.to_string();
     let tref = task_ref(&parse(text, cfg), start)?;
-    let new = apply_op(
-        text,
+    let mut chain = Chain::new(text);
+    chain.push_op(
         cfg,
         &Operation::DeleteSubtree {
             target: NodeRef::of(&tref),
         },
     )?;
-    let refreshed = update_statistics_cookies(&new, cfg)
-        .map(|e| e.text)
-        .unwrap_or(new);
-    Ok(Edited::from_texts(&original, refreshed))
+    // Cookie refresh is best-effort here, as before: a failure leaves
+    // the post-delete text in place, partial cookie hops included out.
+    let saved = (chain.cur.clone(), chain.hops.len());
+    if update_statistics_cookies_chain(&mut chain, cfg).is_err() {
+        chain.cur = saved.0;
+        chain.hops.truncate(saved.1);
+    }
+    Ok(chain.finish(text))
 }
 
 fn running_clock_range(
@@ -1529,13 +1674,15 @@ fn parse_hm(s: Option<&str>) -> Option<(u8, u8)> {
 }
 
 fn close_clock_at_range(
-    text: &str,
+    chain: &mut Chain,
     cfg: &CoreConfig,
     range: (usize, usize),
     start_data: &TimestampData,
     now: Now,
-) -> Result<String, OpError> {
+) -> Result<(), OpError> {
     let closed = format_closed_clock(start_data, now);
+    let text_owned = chain.text().to_string();
+    let text = &text_owned;
     // The clock node range covers the `CLOCK: ...` line including its
     // trailing newline, so the line's newline is the first one at or
     // after the range start. Scanning from the range end would find
@@ -1554,46 +1701,42 @@ fn close_clock_at_range(
         .map(|i| line_start + i)
         .unwrap_or(line_start);
     let _ = cfg;
-    let mut t = String::with_capacity(text.len());
-    t.push_str(&text[..indent_end]);
-    t.push_str(&closed);
-    t.push_str(&text[line_end..]);
-    Ok(t)
+    chain.splice(indent_end..line_end, closed)
 }
 
 fn close_open_clock_in(
-    text: &str,
+    chain: &mut Chain,
     cfg: &CoreConfig,
     start: usize,
     now: Now,
-) -> Result<String, OpError> {
-    let doc = parse(text, cfg);
+) -> Result<(), OpError> {
+    let doc = parse(chain.text(), cfg);
     let Some(task) = task_at(&doc, start) else {
-        return Ok(text.to_string());
+        return Ok(());
     };
     let end = u32::from(task.entry_range().end()) as usize;
     let Some((s, e, data)) = running_clock_range(&doc, Some((start, end))) else {
-        return Ok(text.to_string());
+        return Ok(());
     };
-    close_clock_at_range(text, cfg, (s, e), &data, now)
+    close_clock_at_range(chain, cfg, (s, e), &data, now)
 }
 
-/// Close the document's running clock, if any. Returns the new text
-/// and, when a clock was closed, its range end in the old text plus
-/// the byte delta of the rewrite, so callers can shift offsets that
-/// pointed below it.
+/// Close the document's running clock, if any. When a clock was
+/// closed, returns its range end in the old text plus the byte delta
+/// of the rewrite, so callers can shift offsets that pointed below it.
 fn close_any_running_clock(
-    text: &str,
+    chain: &mut Chain,
     cfg: &CoreConfig,
     now: Now,
-) -> Result<(String, Option<(usize, i64)>), OpError> {
-    let doc = parse(text, cfg);
+) -> Result<Option<(usize, i64)>, OpError> {
+    let before = chain.text().len() as i64;
+    let doc = parse(chain.text(), cfg);
     let Some((s, e, data)) = running_clock_range(&doc, None) else {
-        return Ok((text.to_string(), None));
+        return Ok(None);
     };
-    let new = close_clock_at_range(text, cfg, (s, e), &data, now)?;
-    let delta = new.len() as i64 - text.len() as i64;
-    Ok((new, Some((e, delta))))
+    close_clock_at_range(chain, cfg, (s, e), &data, now)?;
+    let delta = chain.text().len() as i64 - before;
+    Ok(Some((e, delta)))
 }
 
 pub struct ArchiveOutcome {
@@ -1666,7 +1809,9 @@ pub fn archive_subtree(
         archived.push('\n');
     }
 
-    let remaining = apply_op(
+    // `ArchiveOutcome` stays text-only: the service writes both texts
+    // to files and no consumer maps positions in `remaining`.
+    let (remaining, _) = apply_op(
         text,
         cfg,
         &Operation::DeleteSubtree {
@@ -2472,6 +2617,122 @@ mod tests {
         assert_eq!(edited.map_offset(6, false), 11);
         let same = Edited::unchanged(old.to_string());
         assert_eq!(same.map_offset(4, true), 4);
+    }
+
+    /// EditSet hop mapping vs the legacy line-diff mapping, over every
+    /// offset of the source (and past its end). The legacy mapping is
+    /// lossy inside a replaced line (every interior offset collapses to
+    /// the replacement start), so agreement is required only where
+    /// neither mapping has an edit range: truly unchanged offsets must
+    /// shift by the same delta under both. Everywhere, the hop mapping
+    /// must stay in bounds and move monotonically, and replaying the
+    /// hops must reproduce the final text.
+    fn assert_hop_mapping_oracle(old: &str, edited: &Edited) {
+        assert_eq!(
+            replay_hops(old, &edited.hops),
+            edited.text,
+            "hop replay must reproduce the final text"
+        );
+        let legacy = Edited::from_texts(old, edited.text.clone());
+        let delta = edited.text.len() as i64 - old.len() as i64;
+        let single = edited.hops.len() == 1;
+        for bias_end in [true, false] {
+            let mut prev = 0usize;
+            for off in 0..=old.len() + 3 {
+                let got = edited.map_offset(off, bias_end);
+                assert!(
+                    got >= prev,
+                    "mapping must be monotonic: off {off} bias_end={bias_end} {got} < {prev}"
+                );
+                prev = got;
+                if off <= old.len() {
+                    assert!(
+                        got <= edited.text.len(),
+                        "mapping out of bounds: off {off} -> {got} > {}",
+                        edited.text.len()
+                    );
+                } else {
+                    assert_eq!(got as i64, off as i64 + delta, "past-the-end shift");
+                }
+                if single && off <= old.len() {
+                    let in_legacy = legacy.edits.iter().any(|e| off >= e.start && off <= e.end);
+                    let es = &edited.hops[0];
+                    let in_hop = es.edits().iter().any(|e| {
+                        let s = usize::from(e.range.start());
+                        let en = usize::from(e.range.end());
+                        off >= s && off <= en
+                    });
+                    if !in_legacy && !in_hop {
+                        assert_eq!(
+                            got,
+                            legacy.map_offset(off, bias_end),
+                            "unchanged-region offset {off} bias_end={bias_end} must agree"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hop_mapping_oracle_single_and_multi_hop() {
+        let cfg = CoreConfig::default();
+        let at = now();
+        let file = Path::new("t.org");
+
+        // Single-hop operations.
+        let src = "* TODO Task\n";
+        let out = set_priority(src, &cfg, 0, Some(Priority::Letter('A'))).unwrap();
+        assert_hop_mapping_oracle(src, &out);
+
+        let out = set_todo(src, file, &cfg, 0, Some("DONE"), at).unwrap();
+        assert_hop_mapping_oracle(src, &out);
+
+        let mut no_align = CoreConfig::default();
+        no_align.align_tags_column = None;
+        let out = set_tags(src, &no_align, 0, &["work".into()]).unwrap();
+        assert_hop_mapping_oracle(src, &out);
+
+        let src = "* TODO T\n:PROPERTIES:\n:ID: abc\n:END:\n";
+        let out = set_property(src, &cfg, 0, "ID", Some("xyz-123")).unwrap();
+        assert_hop_mapping_oracle(src, &out);
+
+        let src = "* TODO Task\n:LOGBOOK:\nCLOCK: [2026-12-23 Wed 10:00]\n:END:\n";
+        let out = clock_cancel(src, &cfg, 0).unwrap();
+        assert_hop_mapping_oracle(src, &out);
+
+        let src = "* TODO Keep\n* TODO Drop\n** Child\n* TODO End\n";
+        let drop_at = src.find("* TODO Drop").unwrap();
+        let out = kill_entry(src, file, &cfg, drop_at).unwrap();
+        assert_hop_mapping_oracle(src, &out);
+
+        let src = "* TODO T\n:LOGBOOK:\nold\n:END:\n";
+        let out = add_note(src, &cfg, 0, "hi", at).unwrap();
+        assert_hop_mapping_oracle(src, &out);
+
+        // Multi-hop compositions: replay, monotonicity and bounds.
+        let mut timed = CoreConfig::default();
+        timed.org_log_done = LogDone::Time;
+        let src = "* TODO Task\nSCHEDULED: <2026-12-20 Sun>\n";
+        let out = set_todo(src, file, &timed, 0, Some("DONE"), at).unwrap();
+        assert!(out.hops.len() > 1, "expected a multi-hop chain");
+        assert_hop_mapping_oracle(src, &out);
+
+        let src = "* TODO Water plants\nSCHEDULED: <2026-12-08 Tue +1w>\n";
+        let out = set_todo(src, file, &cfg, 0, Some("DONE"), at).unwrap();
+        assert!(out.hops.len() > 1, "repeater flip is multi-hop");
+        assert_hop_mapping_oracle(src, &out);
+
+        let src = "* Tasks [0/2]\n- [ ] one\n- [ ] two\n";
+        let off = src.find("one").unwrap();
+        let out = toggle_checkbox(src, &cfg, off).unwrap();
+        assert_hop_mapping_oracle(src, &out);
+
+        let src = "* TODO Deep work\n";
+        let inn = clock_in(src, &cfg, 0, at).unwrap();
+        assert_hop_mapping_oracle(src, &inn);
+        let out = clock_out(&inn.text, &cfg, 0, at).unwrap();
+        assert_hop_mapping_oracle(&inn.text, &out);
     }
 
     fn state_matrix_cfg() -> CoreConfig {
