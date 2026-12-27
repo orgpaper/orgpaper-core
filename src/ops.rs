@@ -87,30 +87,19 @@ impl Now {
     }
 }
 
-/// One byte-range replacement in the original text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextEdit {
-    pub start: usize,
-    pub end: usize,
-    pub replacement: String,
-}
-
 /// Result of an operation: the full new text plus the edit chain that
 /// produced it. `hops[i]` maps the text after hop *i-1* to the next
 /// intermediate text; replaying the chain over the original text yields
-/// `text`. `edits` is the legacy line-diff view, kept only until the
-/// line-diff path is removed; new code must use `hops`.
+/// `text`.
 #[derive(Debug, Clone)]
 pub struct Edited {
     pub text: String,
-    pub edits: Vec<TextEdit>,
     pub hops: Vec<EditSet>,
 }
 
 impl PartialEq for Edited {
     fn eq(&self, other: &Self) -> bool {
         self.text == other.text
-            && self.edits == other.edits
             && self.hops.len() == other.hops.len()
             && self
                 .hops
@@ -132,213 +121,33 @@ fn replay_hops(old: &str, hops: &[EditSet]) -> String {
 }
 
 impl Edited {
-    /// Legacy constructor: derives line edits by diffing. Transitional;
-    /// prefer [`Edited::from_hops`] with the edit sets the operation
-    /// actually applied.
-    pub fn from_texts(old: &str, text: String) -> Edited {
-        let edits = diff_edits(old, &text);
-        Edited {
-            text,
-            edits,
-            hops: Vec::new(),
-        }
-    }
-
     /// Build an `Edited` by replaying `hops` over `old`. Panics if a hop
     /// was built against a different text than the chain produces.
     pub fn from_hops(old: &str, hops: Vec<EditSet>) -> Edited {
         let text = replay_hops(old, &hops);
-        let edits = diff_edits(old, &text);
-        debug_assert_eq!(replay_hops(old, &hops), text);
-        Edited { text, edits, hops }
+        Edited { text, hops }
     }
 
     pub fn unchanged(text: String) -> Edited {
         Edited {
             text,
-            edits: Vec::new(),
             hops: Vec::new(),
         }
     }
 
-    /// Map a byte offset in the old text to the new text. `bias_end`
-    /// places offsets at an insertion point or the end of a replaced
-    /// range after the replacement (`Bias::Right`); without it they stay
-    /// before the replacement (`Bias::Left`). When `hops` is present the
-    /// offset is mapped through every hop in order; otherwise the legacy
-    /// line edits are used.
+    /// Map a byte offset in the old text to the new text, through every
+    /// hop in order. `bias_end` places offsets at an insertion point or
+    /// inside/at the end of a replaced range after the replacement
+    /// (`Bias::Right`); without it they stay before the replacement
+    /// (`Bias::Left`).
     pub fn map_offset(&self, offset: usize, bias_end: bool) -> usize {
-        if !self.hops.is_empty() {
-            let bias = if bias_end { Bias::Right } else { Bias::Left };
-            let mut off = TextSize::from(u32::try_from(offset).unwrap_or(u32::MAX));
-            for es in &self.hops {
-                off = es.map_offset(off, bias);
-            }
-            return usize::from(off);
+        let bias = if bias_end { Bias::Right } else { Bias::Left };
+        let mut off = TextSize::from(u32::try_from(offset).unwrap_or(u32::MAX));
+        for es in &self.hops {
+            off = es.map_offset(off, bias);
         }
-        let mut delta: i64 = 0;
-        for e in &self.edits {
-            if offset < e.start {
-                break;
-            }
-            if offset <= e.end {
-                if bias_end && offset == e.end {
-                    return (e.start as i64 + delta + e.replacement.len() as i64).max(0) as usize;
-                }
-                return (e.start as i64 + delta).max(0) as usize;
-            }
-            delta += e.replacement.len() as i64 - (e.end - e.start) as i64;
-        }
-        (offset as i64 + delta).max(0) as usize
+        usize::from(off)
     }
-}
-
-/// Apply `edits` (ascending, non-overlapping, old-text coordinates) to `text`.
-pub fn apply_edits(text: &str, edits: &[TextEdit]) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut pos = 0usize;
-    for e in edits {
-        out.push_str(&text[pos..e.start]);
-        out.push_str(&e.replacement);
-        pos = e.end;
-    }
-    out.push_str(&text[pos..]);
-    out
-}
-
-/// Line-based diff producing grouped replacements. Common prefix/suffix
-/// lines are trimmed first; the middle is diffed with an LCS table when
-/// small, else replaced as one block.
-pub fn diff_edits(old: &str, new: &str) -> Vec<TextEdit> {
-    if old == new {
-        return Vec::new();
-    }
-    let old_lines: Vec<(usize, usize, &str)> = line_spans(old).collect();
-    let new_lines: Vec<(usize, usize, &str)> = line_spans(new).collect();
-    let mut pre = 0;
-    while pre < old_lines.len() && pre < new_lines.len() && old_lines[pre].2 == new_lines[pre].2 {
-        pre += 1;
-    }
-    let mut suf = 0;
-    while suf + pre < old_lines.len()
-        && suf + pre < new_lines.len()
-        && old_lines[old_lines.len() - 1 - suf].2 == new_lines[new_lines.len() - 1 - suf].2
-    {
-        suf += 1;
-    }
-    let old_mid = &old_lines[pre..old_lines.len() - suf];
-    let new_mid = &new_lines[pre..new_lines.len() - suf];
-    // With an empty old middle (pure insertion between common lines)
-    // the insertion point is the start of the first suffix line, not
-    // EOF.
-    let old_start = old_mid
-        .first()
-        .map(|l| l.0)
-        .or_else(|| old_lines.get(pre).map(|l| l.0))
-        .unwrap_or(old.len());
-    let old_end = old_mid.last().map(|l| l.1).unwrap_or(old_start);
-    let old_range = (old_start, old_end);
-    let new_text: String = new_mid.iter().map(|l| l.2).collect();
-
-    let cells = old_mid.len().saturating_mul(new_mid.len());
-    if cells > 1_000_000 || old_mid.is_empty() || new_mid.is_empty() {
-        return vec![TextEdit {
-            start: old_range.0,
-            end: old_range.1,
-            replacement: new_text,
-        }];
-    }
-    // LCS over the middle lines; group contiguous changes into one edit.
-    let (n, m) = (old_mid.len(), new_mid.len());
-    let mut dp = vec![vec![0u32; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            dp[i][j] = if old_mid[i].2 == new_mid[j].2 {
-                dp[i + 1][j + 1] + 1
-            } else {
-                dp[i + 1][j].max(dp[i][j + 1])
-            };
-        }
-    }
-    #[derive(PartialEq)]
-    enum Step {
-        Keep,
-        Del,
-        Ins,
-    }
-    let mut steps: Vec<Step> = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < n && j < m {
-        if old_mid[i].2 == new_mid[j].2 {
-            steps.push(Step::Keep);
-            i += 1;
-            j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
-            steps.push(Step::Del);
-            i += 1;
-        } else {
-            steps.push(Step::Ins);
-            j += 1;
-        }
-    }
-    while i < n {
-        steps.push(Step::Del);
-        i += 1;
-    }
-    while j < m {
-        steps.push(Step::Ins);
-        j += 1;
-    }
-    let mut edits = Vec::new();
-    let (mut si, mut oi, mut ni) = (0usize, 0usize, 0usize);
-    while si < steps.len() {
-        match steps[si] {
-            Step::Keep => {
-                si += 1;
-                oi += 1;
-                ni += 1;
-            }
-            _ => {
-                let start_old = if oi < n { old_mid[oi].0 } else { old_range.1 };
-                let mut end_old = start_old;
-                let mut replacement = String::new();
-                while si < steps.len() && steps[si] != Step::Keep {
-                    match steps[si] {
-                        Step::Del => {
-                            end_old = old_mid[oi].1;
-                            oi += 1;
-                        }
-                        Step::Ins => {
-                            replacement.push_str(new_mid[ni].2);
-                            ni += 1;
-                        }
-                        Step::Keep => unreachable!(),
-                    }
-                    si += 1;
-                }
-                edits.push(TextEdit {
-                    start: start_old,
-                    end: end_old,
-                    replacement,
-                });
-            }
-        }
-    }
-    edits
-}
-
-fn line_spans(s: &str) -> impl Iterator<Item = (usize, usize, &str)> {
-    let mut pos = 0usize;
-    std::iter::from_fn(move || {
-        if pos >= s.len() {
-            return None;
-        }
-        let rest = &s[pos..];
-        let len = rest.find('\n').map(|i| i + 1).unwrap_or(rest.len());
-        let (start, end) = (pos, pos + len);
-        pos = end;
-        Some((start, end, &s[start..end]))
-    })
 }
 
 fn parse(text: &str, cfg: &CoreConfig) -> Document {
@@ -1960,9 +1769,9 @@ mod tests {
             "{}",
             out.text
         );
-        assert!(!out.edits.is_empty());
-        // Reconstruct via edits.
-        assert_eq!(apply_edits(src, &out.edits), out.text);
+        assert!(!out.hops.is_empty());
+        // Reconstruct via the hop chain.
+        assert_eq!(replay_hops(src, &out.hops), out.text);
         // Back to TODO removes CLOSED.
         let back = set_todo(
             &out.text,
@@ -2532,39 +2341,26 @@ mod tests {
     }
 
     // -- seam oracle for the EditSet migration (phase 2) ---------------------
-    // These tests pin the current `diff_edits`/`apply_edits`/`map_offset`
-    // contract and the state-log decision matrix, so replacing the
-    // line-diff edit path with orgcst EditSets has an oracle to fail
-    // against. They pin behavior as-is; behavior changes belong in
-    // their own fix commits.
+    // These tests pin the EditSet roundtrip and map_offset contract the
+    // line-diff path was replaced with. The roundtrip cases are the ones
+    // the diff oracle used to pin: empty texts, insertions, deletions,
+    // repeated lines, unicode and missing trailing newlines.
 
-    fn assert_diff_roundtrip(old: &str, new: &str) {
-        let edits = diff_edits(old, new);
-        let mut prev_end = 0usize;
-        for e in &edits {
-            assert!(
-                e.start >= prev_end,
-                "edits must be ascending/non-overlapping: {edits:?}"
-            );
-            assert!(e.start <= e.end && e.end <= old.len(), "{edits:?}");
-            assert!(
-                old.is_char_boundary(e.start) && old.is_char_boundary(e.end),
-                "{edits:?}"
-            );
-            prev_end = e.end;
-        }
-        assert_eq!(
-            apply_edits(old, &edits),
-            new,
-            "roundtrip {old:?} -> {new:?}"
-        );
-        if old == new {
-            assert!(edits.is_empty(), "{edits:?}");
-        }
+    fn assert_editset_roundtrip(old: &str, new: &str) {
+        // One whole-range edit is the coarsest edit set that maps old to
+        // new; operations produce finer ones, but replaying any chain
+        // must land on the same text.
+        let ts = |n: usize| TextSize::from(n as u32);
+        let es =
+            EditSet::single(old, TextRange::new(ts(0), ts(old.len())), new.to_string()).unwrap();
+        assert_eq!(es.apply_to_text(old), new, "roundtrip {old:?} -> {new:?}");
+        let edited = Edited::from_hops(old, vec![es]);
+        assert_eq!(edited.text, new, "from_hops {old:?} -> {new:?}");
+        assert_eq!(replay_hops(old, &edited.hops), new);
     }
 
     #[test]
-    fn diff_edits_roundtrip_cases() {
+    fn editset_roundtrip_cases() {
         let cases: &[(&str, &str)] = &[
             ("", ""),
             ("a\n", "a\n"),
@@ -2578,38 +2374,51 @@ mod tests {
             ("a\nb\n", "a\nb"),
             ("x\nx\nx\n", "x\nx\n"),
             ("x\nx\n", "x\nx\nx\n"),
-            ("* TODO Übung\nbody\n", "* DONE Übung\nbody\n"),
+            ("* TODO \u{dc}bung\nbody\n", "* DONE \u{dc}bung\nbody\n"),
             ("one\ntwo\nthree\nfour\n", "one\nTWO\nthree\nFOUR\n"),
             ("\n\n", "\n"),
             ("no newline at all", "changed, still no newline"),
         ];
         for (old, new) in cases {
-            assert_diff_roundtrip(old, new);
+            assert_editset_roundtrip(old, new);
         }
     }
 
     #[test]
-    fn diff_edits_large_middle_is_one_block() {
-        // Middle larger than the LCS budget (1M cells): one whole-range
-        // replacement instead of a line diff.
+    fn editset_large_text_is_one_whole_range_edit() {
+        // No line-diff budget anymore: a whole-document replacement is
+        // still a single edit.
         let old: String = (0..1100).map(|i| format!("o{i}\n")).collect();
         let new: String = (0..1100).map(|i| format!("n{i}\n")).collect();
-        let edits = diff_edits(&old, &new);
-        assert_eq!(edits.len(), 1, "{edits:?}");
-        assert_eq!(edits[0].start, 0);
-        assert_eq!(edits[0].end, old.len());
-        assert_eq!(edits[0].replacement, new);
-        assert_eq!(apply_edits(&old, &edits), new);
+        let ts = |n: usize| TextSize::from(n as u32);
+        let es = EditSet::single(&old, TextRange::new(ts(0), ts(old.len())), new.clone()).unwrap();
+        assert_eq!(es.edits().len(), 1);
+        assert_eq!(usize::from(es.edits()[0].range.start()), 0);
+        assert_eq!(usize::from(es.edits()[0].range.end()), old.len());
+        assert_eq!(es.edits()[0].replacement, new);
+        assert_eq!(es.apply_to_text(&old), new);
     }
 
     #[test]
     fn edited_map_offset_bias_and_shift() {
         let old = "a\nb\nc\n";
-        let edited = Edited::from_texts(old, "a\nBIGGER\nc\n".to_string());
+        let es = EditSet::single(
+            old,
+            TextRange::new(TextSize::from(2), TextSize::from(4)),
+            "BIGGER\n",
+        )
+        .unwrap();
+        let edited = Edited::from_hops(old, vec![es]);
+        assert_eq!(edited.text, "a\nBIGGER\nc\n");
         assert_eq!(edited.map_offset(0, false), 0);
-        // Start of the replaced range maps to the replacement start.
+        // Start of the replaced range: left bias stays at the
+        // replacement start, right bias lands after the replacement.
         assert_eq!(edited.map_offset(2, false), 2);
-        // End of the replaced range: bias to the replacement end.
+        assert_eq!(edited.map_offset(2, true), 9);
+        // Interior offset: same two landings.
+        assert_eq!(edited.map_offset(3, false), 2);
+        assert_eq!(edited.map_offset(3, true), 9);
+        // End of the replaced range: bias to the replacement end/start.
         assert_eq!(edited.map_offset(4, true), 9);
         assert_eq!(edited.map_offset(4, false), 2);
         // Offsets after the edit shift by the length delta (+5).
@@ -2619,23 +2428,17 @@ mod tests {
         assert_eq!(same.map_offset(4, true), 4);
     }
 
-    /// EditSet hop mapping vs the legacy line-diff mapping, over every
-    /// offset of the source (and past its end). The legacy mapping is
-    /// lossy inside a replaced line (every interior offset collapses to
-    /// the replacement start), so agreement is required only where
-    /// neither mapping has an edit range: truly unchanged offsets must
-    /// shift by the same delta under both. Everywhere, the hop mapping
-    /// must stay in bounds and move monotonically, and replaying the
-    /// hops must reproduce the final text.
+    /// Hop mapping over every offset of the source (and past its end):
+    /// the mapping must stay in bounds and move monotonically, past-the-
+    ///end offsets shift by the total delta, and replaying the hops must
+    /// reproduce the final text.
     fn assert_hop_mapping_oracle(old: &str, edited: &Edited) {
         assert_eq!(
             replay_hops(old, &edited.hops),
             edited.text,
             "hop replay must reproduce the final text"
         );
-        let legacy = Edited::from_texts(old, edited.text.clone());
         let delta = edited.text.len() as i64 - old.len() as i64;
-        let single = edited.hops.len() == 1;
         for bias_end in [true, false] {
             let mut prev = 0usize;
             for off in 0..=old.len() + 3 {
@@ -2653,22 +2456,6 @@ mod tests {
                     );
                 } else {
                     assert_eq!(got as i64, off as i64 + delta, "past-the-end shift");
-                }
-                if single && off <= old.len() {
-                    let in_legacy = legacy.edits.iter().any(|e| off >= e.start && off <= e.end);
-                    let es = &edited.hops[0];
-                    let in_hop = es.edits().iter().any(|e| {
-                        let s = usize::from(e.range.start());
-                        let en = usize::from(e.range.end());
-                        off >= s && off <= en
-                    });
-                    if !in_legacy && !in_hop {
-                        assert_eq!(
-                            got,
-                            legacy.map_offset(off, bias_end),
-                            "unchanged-region offset {off} bias_end={bias_end} must agree"
-                        );
-                    }
                 }
             }
         }

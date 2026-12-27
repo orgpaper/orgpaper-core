@@ -15,6 +15,10 @@ The file is written in Org syntax, like the rest of the project documentation (=
 
 - =capture::insert_under_heading= inserts a subtree text block under a named headline (created at the end of the document when missing), releveled as its last child. This is the core half of honoring the =::Heading= part of a =#+ARCHIVE:= location; the path pattern stays with the caller, which owns file I/O.
 
+*** Changed
+
+- =Edited= now carries the orgcst =EditSet= chain (:hops:) each operation applied, instead of line edits re-derived by diffing the result. Breaking removals: =Edited.edits=, =Edited::from_texts=, =TextEdit=, =diff_edits= and =apply_edits= are gone; use =Edited::from_hops= where a caller assembles an edit itself. Capture insertion, =archive_subtree= and refile assembly keep their text-only contracts, with edit sets used internally. Offset mapping through =Edited::map_offset= is now byte-precise through each hop: an offset inside a replaced range lands before or after the replacement per the bias, where the line-diff mapping collapsed it to the start of the replaced line, so carets inside an edited line keep their column more often.
+
 *** Fixed
 
 - A duration-only =CLOCK: => 0:30= line (or a damaged =CLOCK:= line) before a running clock no longer hides it: the running-clock search skips clocks without a timestamp instead of stopping, so clocking in elsewhere still closes the live clock.

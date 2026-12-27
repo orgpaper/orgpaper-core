@@ -37,7 +37,7 @@ Reduced from orgcst timestamps: start date/time, range end (each =<d1>--<d2>= pa
 
 * Editing operations (=ops.rs=)
 
-Each operation is =text -> Edited { text, edits }= (line-granular diffs are computed for the editor, but the text is authoritative):
+Each operation is =text -> Edited { text, hops }=, where =hops= is the ordered chain of orgcst =EditSet=s the operation applied (replaying the chain over the input yields =text=; the text is authoritative). An =EditSet= is exposed through =Edited= only where a consumer needs position mapping, namely the editor buffer. Document-level helpers that no consumer maps positions through — capture insertion (=CaptureInsert=), =archive_subtree= (=ArchiveOutcome=) and refile text assembly in the service — keep their existing text-only contracts, with edit sets used internally where they help build the text. Offsets map through the chain with =Bias=: an offset at an insertion point or inside a replaced range lands before the replacement or after it, instead of collapsing to the start of the replaced line as the previous line-diff mapping did:
 
 | Operation                                    | Org semantics implemented                                                  |
 |----------------------------------------------+----------------------------------------------------------------------------|
