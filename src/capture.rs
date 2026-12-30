@@ -12,14 +12,16 @@
 //! `ctx.files`, inserted verbatim — never rescanned, a conscious
 //! deviation: Emacs would feed the result to `%(sexp)`),
 //! link-at-point contexts `%a %A %l %L` and the limited
-//! `%:keyword` set {link, description, annotation}, and
-//! `%c`/`%x` from a kill-ring/clipboard snapshot taken at capture
-//! start. Inserted values are never rescanned for escapes.
+//! `%:keyword` set {link, description, annotation}, `%c`/`%x` from
+//! a kill-ring/clipboard snapshot taken at capture start, and
+//! `%k`/`%K` from the active-clock context (`ctx.clock_title` /
+//! `ctx.clock_link`, empty when no clock runs, as in Emacs).
+//! Inserted values are never rescanned for escapes.
 //!
-//! Deliberate refusals: `%(sexp)` (code execution, any form) and
-//! `%k`/`%K` (Org Paper has no global active-clock state to answer
-//! them from). Unknown escapes and missing contexts are errors,
-//! never silent empty substitutions.
+//! Deliberate refusal: `%(sexp)` (code execution, any form).
+//! Unknown escapes and missing contexts are errors, never silent
+//! empty substitutions (the clock escapes are the Emacs-matching
+//! exception: no running clock expands to empty text).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -103,6 +105,13 @@ pub struct CaptureCtx {
     /// directory of the buffer capture was invoked from (the GUI
     /// analogue of Emacs `default-directory`), set by the app.
     pub base_dir: Option<PathBuf>,
+    /// Title of the currently clocked task (`%k`, Emacs
+    /// `org-clock-heading`); `None` expands to empty text.
+    pub clock_title: Option<String>,
+    /// Link to the currently clocked task (`%K`, Emacs
+    /// `org-store-link` at the clock marker); `None` expands to
+    /// empty text.
+    pub clock_link: Option<CaptureLink>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,10 +387,19 @@ pub fn expand(template: &str, ctx: &CaptureCtx) -> Result<Expanded, String> {
                 Some(v) => out.push_str(v),
                 None => return Err("unsupported capture escape %x (clipboard is empty)".into()),
             },
-            'k' | 'K' => {
-                return Err(format!(
-                    "unsupported capture escape %{esc} (Org Paper has no global active-clock state in v1)"
-                ));
+            'k' => {
+                if let Some(title) = &ctx.clock_title {
+                    out.push_str(title);
+                }
+            }
+            'K' => {
+                if let Some(link) = &ctx.clock_link {
+                    if !link.annotation.is_empty() {
+                        out.push_str(&link.annotation);
+                    } else {
+                        out.push_str(&link.literal);
+                    }
+                }
             }
             'n' => out.push_str(&ctx.user),
             'f' => out.push_str(
@@ -998,11 +1016,30 @@ mod tests {
 
     #[test]
     fn rejects_context_escapes_without_source() {
-        // No annotation/link/clock/kill-ring/clipboard contexts
-        // exist; these error instead of expanding to empty text.
-        for esc in ["%a", "%A", "%l", "%L", "%c", "%x", "%k", "%K"] {
+        // No annotation/link/kill-ring/clipboard contexts exist;
+        // these error instead of expanding to empty text. The
+        // clock escapes are the Emacs-matching exception below.
+        for esc in ["%a", "%A", "%l", "%L", "%c", "%x"] {
             assert!(expand(esc, &ctx()).is_err(), "{esc} should error");
         }
+    }
+
+    #[test]
+    fn expands_clock_escapes() {
+        // No running clock: both expand to empty, as in Emacs.
+        let e = expand("[%k][%K]", &ctx()).unwrap();
+        assert_eq!(e.text, "[][]");
+        let mut c = ctx();
+        c.clock_title = Some("Write report".into());
+        c.clock_link = Some(CaptureLink {
+            raw_target: "id:abc-123".into(),
+            description: "Write report".into(),
+            annotation: "[[id:abc-123][Write report]]".into(),
+            literal: "[[id:abc-123][Write report]]".into(),
+            content: "Write report".into(),
+        });
+        let e = expand("%k %K", &c).unwrap();
+        assert_eq!(e.text, "Write report [[id:abc-123][Write report]]");
     }
 
     #[test]

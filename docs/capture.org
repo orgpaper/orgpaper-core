@@ -50,7 +50,7 @@ Categories: *compatible* = same meaning as Emacs Org; *deviation* = conscious Or
 | =%:keyword=               | link-type properties                               | partial: only {link, description, annotation} of the link-at-point context; unknown key errors |
 | =%c=                      | kill-ring head                                     | compatible                           |
 | =%x=                      | clipboard contents                                 | deviation: system clipboard on any OS, not just X11 |
-| =%k=, =%K=                | clocked task title / link to it                    | unsupported: Org Paper has no global active-clock state in v1 |
+| =%k=, =%K=                | clocked task title / link to it                    | compatible: from the active-clock context (oldest running clock); empty when none runs, as in Emacs |
 | =%n=                      | user name                                          | compatible                           |
 | =%f=, =%F=                  | buffer file name / full path                       | compatible                           |
 | =%[file]=                  | insert file contents                               | deviation: contents inserted verbatim, never rescanned (Emacs feeds them to later %(sexp) processing) |
@@ -88,7 +88,7 @@ Implemented over the link-at-point context only: =link=, =description=, =annotat
 
 *** =%(sexp)= — refused in v1 (policy)
 
-Emacs evaluates arbitrary Elisp after =%[file]= insertion. We have no Elisp engine and a standing policy of never executing code (table formulas reject Elisp/Calc, =elisp:=/=shell:= links are refused), for both safety and dependency reasons. This is a conscious deviation, recorded as such — not an allowlist subset and not a pending feature. =%k=/%K= are likewise unsupported until Org Paper has global active-clock state.
+Emacs evaluates arbitrary Elisp after =%[file]= insertion. We have no Elisp engine and a standing policy of never executing code (table formulas reject Elisp/Calc, =elisp:=/=shell:= links are refused), for both safety and dependency reasons. This is a conscious deviation, recorded as such — not an allowlist subset and not a pending feature.
 
 * Examples
 
