@@ -1533,6 +1533,48 @@ pub fn recalc_table(text: &str, cfg: &CoreConfig, start: usize) -> Result<Recalc
     recalc_with_scope(text, cfg, start, RecalcScope::Table)
 }
 
+/// Outcome of [`iterate_table`]: the converged edit, the warnings
+/// of every pass, and how many recalculations ran until the table
+/// stopped changing.
+pub struct IterateOutcome {
+    pub edited: Edited,
+    pub warnings: Vec<String>,
+    pub iterations: usize,
+}
+
+/// Recalculate the whole table at `start` repeatedly until its
+/// text stops changing (`org-table-iterate` in Emacs; the default
+/// cap there is 10). Errors when the table does not converge
+/// within `max_iterations` passes; syntax errors abort as in
+/// [`recalc_table`].
+pub fn iterate_table(
+    text: &str,
+    cfg: &CoreConfig,
+    start: usize,
+    max_iterations: usize,
+) -> Result<IterateOutcome, OpError> {
+    let mut current = text.to_string();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut last: Option<Edited> = None;
+    for i in 1..=max_iterations {
+        let outcome = recalc_table(&current, cfg, start)?;
+        warnings.extend(outcome.warnings);
+        let done = outcome.edited.text == current;
+        current = outcome.edited.text.clone();
+        last = Some(outcome.edited);
+        if done {
+            return Ok(IterateOutcome {
+                edited: last.expect("one pass ran"),
+                warnings,
+                iterations: i,
+            });
+        }
+    }
+    Err(OpError::Invalid(format!(
+        "table recalculation did not converge after {max_iterations} iterations"
+    )))
+}
+
 /// Recalculate the table at `start` within `scope`: evaluate in-cell
 /// `=`/`:=` formulas and `#+TBLFM:` assignments, write results
 /// (rounded as Org prints numbers), and re-align. Runtime errors land
@@ -1965,6 +2007,32 @@ mod tests {
             "{}",
             out.edited.text
         );
+    }
+
+    #[test]
+    fn iterate_converges_chained_formulas() {
+        // $2 reads $3 before $3 is recomputed in the same pass, so
+        // one recalculation leaves $2 stale; iterating converges.
+        let src = "| a | b | c |\n|---+---+---|\n| 2 |  |  |\n#+TBLFM: $2=$3*2;$3=$1*10\n";
+        let one = recalc_table(src, &cfg(), 0).unwrap();
+        assert!(
+            !one.edited.text.contains("| 2 | 40"),
+            "one pass should leave $2 stale: {}",
+            one.edited.text
+        );
+        let out = iterate_table(src, &cfg(), 0, 10).unwrap();
+        assert!(out.iterations >= 2, "iterations: {}", out.iterations);
+        assert!(out.edited.text.contains("| 2 | 40 | 20 |"), "{}", out.edited.text);
+    }
+
+    #[test]
+    fn iterate_rejects_nonconvergence() {
+        let src = "| a |\n|---|\n| 1 |\n#+TBLFM: $1=$1+1\n";
+        let r = iterate_table(src, &cfg(), 0, 3);
+        match r {
+            Err(e) => assert!(e.to_string().contains("did not converge"), "{e}"),
+            Ok(o) => panic!("expected non-convergence error, got {}", o.edited.text),
+        }
     }
 
     #[test]
