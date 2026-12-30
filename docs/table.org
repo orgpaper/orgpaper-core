@@ -40,7 +40,7 @@ Entry points in the app, all funneling into one editor method:
 - =M-x=: =org-table-recalculate= (current row), =org-table-calc-current-TBLFM=, =org-ctrl-c-ctrl-c=, =org-ctrl-c-star=, =org-toggle-heading= - the same actions as the keys.
 - Which-key (pause after =C-c=): lists the contextual sequences the caret context offers (=C-c *= wherever it applies, =C-c C-c= in a table and on a formula line), each labeled with the command it will run in this context (=org-toggle-heading= on a plain line, =org-table-recalculate= for =C-c *= in a cell, =org-table-calc-current-TBLFM= for =C-c *= on a formula line, =org-ctrl-c-ctrl-c= for =C-c C-c= in a table). The contextual sequences are intercepted before the global keymap by caret context, so they are deliberately not global bindings; the keymap layer only supplies the plain trie bindings. A prefix argument is part of the sequence: pausing after =C-c= with =C-u= active titles the popup with the argument (=C-u 4 C-c …=), and =C-u C-c *= / =C-u C-c C-c= recalculate the whole table.
 
-*Not* implemented: =org-table-iterate= (=C-u C-u ...= recalculate until stable); cell-only recalculation (Emacs has no such command either - the row is the unit); the other =org-ctrl-c-ctrl-c= branches (statistics cookies, tags, source blocks). Recalculation is still *not* run automatically on open or on edit: a table whose stored results are stale (e.g. cells containing =#ERROR= copied from elsewhere) keeps showing the stored text until recalculated; an automatic recalc-on-save policy remains a separate decision.
+*Not* implemented: cell-only recalculation (Emacs has no such command either - the row is the unit); the other =org-ctrl-c-ctrl-c= branches (statistics cookies, tags, source blocks). Recalculation is still *not* run automatically on open or on edit: a table whose stored results are stale (e.g. cells containing =#ERROR= copied from elsewhere) keeps showing the stored text until recalculated; an automatic recalc-on-save policy remains a separate decision.
 
 * Formula grammar
 
@@ -108,7 +108,7 @@ Numbers print the way Org prints them: integers without a decimal point, otherwi
 | Auto-recalc on open/edit/save               | missing  | manual only; entry points under "Triggering" above         |
 | =C-c C-c= inside a table                      | implemented | current row (all fields); with =C-u= the whole table |
 | =C-u C-c *=                                     | implemented | whole table via the prefix argument |
-| =org-table-iterate=                             | not impl | iterate-until-stable missing |
+| =org-table-iterate=                             | implemented | =M-x org-table-iterate= recalculates the whole table until stable (numeric prefix = pass cap, default 10) and errors when it does not converge |
 | Cell-only recalculation                     | not impl | the row is the recalculation unit (as in Emacs)            |
 
 * Examples
