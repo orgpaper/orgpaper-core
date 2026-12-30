@@ -1717,6 +1717,87 @@ pub fn state_log_lines(text: &str, range: std::ops::Range<usize>) -> Vec<StateLo
     out
 }
 
+/// Absolute minutes (`days * 1440 + HH:MM`) of an inactive stamp's
+/// contents (`2026-12-23 Thu 12:00`); `None` when the date or time
+/// does not parse. Weekday names are ignored.
+pub fn stamp_absolute_minutes(stamp: &str) -> Option<i64> {
+    let mut date = None;
+    let mut time = None;
+    for tok in stamp.split_whitespace() {
+        if date.is_none() {
+            if let Some(d) = Date::parse(tok) {
+                date = Some(d);
+                continue;
+            }
+        }
+        if time.is_none() && tok.contains(':') {
+            let mut it = tok.split(':');
+            let h: i64 = it.next()?.parse().ok()?;
+            let m: i64 = it.next().unwrap_or("0").parse().unwrap_or(0);
+            time = Some(h * 60 + m);
+        }
+    }
+    let d = date?;
+    Some(d.to_days() * 1440 + time.unwrap_or(0))
+}
+
+/// One `CLOCK:` line in a LOGBOOK drawer, parsed back for log
+/// views and clock reports. The model deliberately does not carry
+/// closed clock intervals on `Entry`; this is a cheap side-scan
+/// over a byte range, like [`state_log_lines`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClockLine {
+    /// Byte offset of the `CLOCK:` line in the scanned text.
+    pub start: usize,
+    /// Absolute minutes of the interval start stamp.
+    pub start_minutes: i64,
+    /// Absolute minutes of the end stamp (`...]--[`), when closed.
+    pub end_minutes: Option<i64>,
+}
+
+impl ClockLine {
+    /// Duration in minutes for a closed interval; `None` while the
+    /// clock is still running.
+    pub fn duration_minutes(&self) -> Option<i64> {
+        self.end_minutes.map(|e| (e - self.start_minutes).max(0))
+    }
+}
+
+/// Parse `CLOCK:` lines in `text[range]` (an entry's own section).
+pub fn clock_lines(text: &str, range: std::ops::Range<usize>) -> Vec<ClockLine> {
+    let mut out = Vec::new();
+    let end = range.end.min(text.len());
+    let mut pos = range.start.min(end);
+    while pos < end {
+        let line_end = text[pos..end]
+            .find('\n')
+            .map(|i| pos + i + 1)
+            .unwrap_or(end);
+        let line = text[pos..line_end].trim_end_matches(['\n', '\r']);
+        if let Some(rest) = line.trim_start().strip_prefix("CLOCK:") {
+            let stamps: Vec<&str> = rest
+                .split('[')
+                .skip(1)
+                .map(|s| s.split(']').next().unwrap_or(s))
+                .collect();
+            if let Some(start_stamp) = stamps.first() {
+                if let Some(start_minutes) = stamp_absolute_minutes(start_stamp) {
+                    let end_minutes = stamps
+                        .get(1)
+                        .and_then(|s| stamp_absolute_minutes(s));
+                    out.push(ClockLine {
+                        start: pos,
+                        start_minutes,
+                        end_minutes,
+                    });
+                }
+            }
+        }
+        pos = line_end;
+    }
+    out
+}
+
 fn parse_state_line(rest: &str) -> Option<(String, String, String)> {
     // `"NEW" ... from "OLD" ... [stamp]`
     let q1 = rest.find('"')?;
@@ -2547,6 +2628,25 @@ mod tests {
             ],
         }];
         cfg
+    }
+
+    #[test]
+    fn clock_lines_parse_closed_and_running() {
+        let src = "* TODO T\n:LOGBOOK:\nCLOCK: [2026-12-24 Thu 09:00]--[2026-12-24 Thu 10:30] =>  1:30\nCLOCK: [2026-12-24 Thu 11:00]\n:END:\n";
+        let lines = clock_lines(src, 0..src.len());
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0].duration_minutes(), Some(90));
+        assert_eq!(lines[1].end_minutes, None);
+        assert_eq!(lines[1].duration_minutes(), None);
+        // Sub-range scans stay inside the range.
+        let one = clock_lines(src, lines[1].start..src.len());
+        assert_eq!(one.len(), 1);
+        assert_eq!(
+            stamp_absolute_minutes("2026-12-23 Thu 12:00"),
+            Date::new(2026, 12, 23).map(|d| d.to_days() * 1440 + 720)
+        );
+        assert_eq!(stamp_absolute_minutes("2026-12-23"), Date::new(2026, 12, 23).map(|d| d.to_days() * 1440));
+        assert_eq!(stamp_absolute_minutes("bogus"), None);
     }
 
     #[test]
