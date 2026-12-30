@@ -7,6 +7,8 @@
 use orgcst::{TodoInterpretation, TodoLog, TodoSequence, TodoSettings};
 use serde::{Deserialize, Serialize};
 
+use crate::model::Priority;
+
 /// One TODO keyword with its fast-access key and log settings, as Org reads
 /// them from `#+TODO:` parentheses (e.g. `WAIT(w@/!)`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +362,28 @@ pub struct CoreConfig {
     /// (`org-checkbox-hierarchical-statistics`, default t).
     #[serde(default = "default_true")]
     pub checkbox_hierarchical_statistics: bool,
+    /// `#+PROPERTY:` lines merged from the file's `#+SETUPFILE:`
+    /// chain by the caller (the service resolves setup files);
+    /// the document's own lines still win. Empty in plain configs.
+    #[serde(default)]
+    pub setup_file_properties: Vec<(String, String)>,
+    /// `#+FILETAGS:` tags merged from the setup chain.
+    #[serde(default)]
+    pub setup_file_tags: Vec<String>,
+    /// `#+PRIORITIES:` range (highest, lowest, default) merged
+    /// from the setup chain; the document's own declaration wins.
+    #[serde(default)]
+    pub setup_priority_range: Option<(Priority, Priority, Priority)>,
+    /// Exclusive `#+TAGS:` groups merged from the setup chain.
+    #[serde(default)]
+    pub setup_tag_groups: Vec<SetupTagGroupCfg>,
+}
+
+/// One exclusive `#+TAGS:` group merged from a setup file:
+/// a heading carries at most one member tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupTagGroupCfg {
+    pub members: Vec<String>,
 }
 
 fn default_priority() -> char {
@@ -407,6 +431,10 @@ impl Default for CoreConfig {
             fold_drawers: true,
             todo_hierarchical_statistics: true,
             checkbox_hierarchical_statistics: true,
+            setup_file_properties: Vec::new(),
+            setup_file_tags: Vec::new(),
+            setup_priority_range: None,
+            setup_tag_groups: Vec::new(),
         }
     }
 }

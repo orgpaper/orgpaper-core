@@ -1555,16 +1555,15 @@ pub fn iterate_table(
 ) -> Result<IterateOutcome, OpError> {
     let mut current = text.to_string();
     let mut warnings: Vec<String> = Vec::new();
-    let mut last: Option<Edited> = None;
     for i in 1..=max_iterations {
         let outcome = recalc_table(&current, cfg, start)?;
         warnings.extend(outcome.warnings);
         let done = outcome.edited.text == current;
-        current = outcome.edited.text.clone();
-        last = Some(outcome.edited);
+        let edited = outcome.edited;
+        current = edited.text.clone();
         if done {
             return Ok(IterateOutcome {
-                edited: last.expect("one pass ran"),
+                edited,
                 warnings,
                 iterations: i,
             });
@@ -2022,7 +2021,11 @@ mod tests {
         );
         let out = iterate_table(src, &cfg(), 0, 10).unwrap();
         assert!(out.iterations >= 2, "iterations: {}", out.iterations);
-        assert!(out.edited.text.contains("| 2 | 40 | 20 |"), "{}", out.edited.text);
+        assert!(
+            out.edited.text.contains("| 2 | 40 | 20 |"),
+            "{}",
+            out.edited.text
+        );
     }
 
     #[test]

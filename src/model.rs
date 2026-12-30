@@ -546,6 +546,20 @@ pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Ent
                 tags_all.push(name);
             }
         }
+        // Setup-file `#+FILETAGS:` merge in as file tags (same
+        // inheritance policy as the document's own).
+        if cfg.tag_inheritance {
+            for name in &cfg.setup_file_tags {
+                if !cfg
+                    .tags_exclude_from_inheritance
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(name))
+                    && !tags_all.iter().any(|t| t.eq_ignore_ascii_case(name))
+                {
+                    tags_all.push(name.clone());
+                }
+            }
+        }
         let tags_own: Vec<String> = match facts.tags_written() {
             Some(tags) => tags.iter().map(|t| t.name().to_string()).collect(),
             None => Vec::new(),
@@ -641,7 +655,7 @@ pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Ent
     let decls = doc.declarations();
     let doc_default = match doc.priority_range() {
         Some(r) if r.problem().is_none() => Some(Priority::from_atom(r.default)),
-        _ => None,
+        _ => cfg.setup_priority_range.map(|(_, _, default)| default),
     };
     let mut candidates: Vec<String> = Vec::new();
     let push_key = |k: &str, candidates: &mut Vec<String>| {
@@ -661,25 +675,62 @@ pub fn extract_entries(doc: &Document, file: &Path, cfg: &CoreConfig) -> Vec<Ent
             push_key(stripped, &mut candidates);
         }
     }
+    // Setup-file property keys join the candidates the same way.
+    for (k, _) in &cfg.setup_file_properties {
+        push_key(k, &mut candidates);
+        if let Some(stripped) = k.strip_suffix("_ALL") {
+            push_key(stripped, &mut candidates);
+        }
+    }
     for (task, e) in &mut pairs {
         e.doc_priority_default = doc_default;
         for key in &candidates {
-            let Some(inh) = decls.property_inherited(task.clone(), key) else {
-                continue;
+            let inh = decls.property_inherited(task.clone(), key);
+            // Setup-file keyword properties sit outermost among
+            // the keyword level: they apply unless the walk stopped
+            // outright at the entry, an ancestor, or a sole file
+            // drawer value. (A `KEY+` chain ending at the drawer
+            // with no document keyword line is treated as outright;
+            // accepted simplification.)
+            let all_key = format!("{key}_ALL");
+            let mut setup_val = String::new();
+            for (k, v) in &cfg.setup_file_properties {
+                if (k.eq_ignore_ascii_case(key) || k.eq_ignore_ascii_case(&all_key))
+                    && !v.trim().is_empty()
+                {
+                    if !setup_val.is_empty() {
+                        setup_val.push(' ');
+                    }
+                    setup_val.push_str(v.trim());
+                }
+            }
+            let outright = match &inh {
+                Some(inh) => {
+                    inh.parts().iter().any(|(_, o)| {
+                        matches!(o, PropertyOrigin::Local | PropertyOrigin::Inherited { .. })
+                    }) || (inh.parts().len() == 1
+                        && matches!(inh.parts()[0].1, PropertyOrigin::FileDrawer))
+                }
+                None => false,
             };
             // Join values from non-local levels only, outermost
             // first, as `KEY+` reading does. A key set outright on
             // the entry stops the walk at the local part, leaving
             // nothing here.
             let mut val = String::new();
-            for (p, origin) in inh.parts().iter().rev() {
-                if *origin == PropertyOrigin::Local || p.value().is_empty() {
-                    continue;
+            if !outright && !setup_val.is_empty() {
+                val.push_str(&setup_val);
+            }
+            if let Some(inh) = &inh {
+                for (p, origin) in inh.parts().iter().rev() {
+                    if *origin == PropertyOrigin::Local || p.value().is_empty() {
+                        continue;
+                    }
+                    if !val.is_empty() {
+                        val.push(' ');
+                    }
+                    val.push_str(p.value());
                 }
-                if !val.is_empty() {
-                    val.push(' ');
-                }
-                val.push_str(p.value());
             }
             if !val.is_empty() {
                 e.properties_inherited.push((key.clone(), val));
@@ -830,6 +881,32 @@ mod tests {
         assert_eq!(running[1], None, "closed clock range is not running");
         assert_eq!(running[2], None, "child clock does not mark the parent");
         assert_eq!(running[3], Some(d * 1440 + 11 * 60 + 30), "{running:?}");
+    }
+
+    #[test]
+    fn setup_declarations_merge_when_document_is_silent() {
+        let mut cfg = CoreConfig::default();
+        cfg.setup_file_tags = vec!["setup".to_string()];
+        cfg.setup_file_properties = vec![
+            ("Effort_ALL".to_string(), "0:10 1:00".to_string()),
+            ("HANDLER".to_string(), "sam".to_string()),
+        ];
+        cfg.setup_priority_range = Some((
+            Priority::Letter('A'),
+            Priority::Letter('D'),
+            Priority::Letter('C'),
+        ));
+        let src = "* TODO Task\n** NEXT Child\n";
+        let es = parse_entries(src, Path::new("t.org"), &cfg);
+        assert!(es[1].tags_all.iter().any(|t| t == "setup"), "{:?}", es[1].tags_all);
+        assert_eq!(es[1].effective_effort(), Some("0:10 1:00"));
+        assert_eq!(es[1].effective_property("HANDLER"), Some("sam"));
+        assert_eq!(es[0].doc_priority_default, Some(Priority::Letter('C')));
+        // The document's own declarations win over the setup merge.
+        let src2 = "#+PRIORITIES: X Z Y\n#+PROPERTY: Effort_ALL 9:99\n* TODO Task\n:PROPERTIES:\n:Effort: 3:00\n:END:\n";
+        let es2 = parse_entries(src2, Path::new("t.org"), &cfg);
+        assert_eq!(es2[0].doc_priority_default, Some(Priority::Letter('Y')));
+        assert_eq!(es2[0].effective_effort(), Some("3:00"));
     }
 
     #[test]

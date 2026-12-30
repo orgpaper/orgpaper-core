@@ -671,21 +671,29 @@ pub fn cycle_todo(
 /// default range A..C with default B.
 pub fn priority_range_values(text: &str, cfg: &CoreConfig) -> (Vec<Priority>, Priority) {
     let doc = parse(text, cfg);
-    match doc.priority_range() {
-        Some(r) if r.problem().is_none() => {
-            let lo = r.highest.rank();
-            let hi = r.lowest.rank();
+    let range = match doc.priority_range() {
+        Some(r) if r.problem().is_none() => Some((
+            Priority::from_atom(r.highest),
+            Priority::from_atom(r.lowest),
+            Priority::from_atom(r.default),
+        )),
+        _ => cfg.setup_priority_range,
+    };
+    match range {
+        Some((highest, lowest, default)) => {
+            let lo = highest.rank();
+            let hi = lowest.rank();
             let values: Vec<Priority> = if hi >= lo {
                 (lo..=hi)
-                    .map(|rank| match r.highest {
-                        orgcst::PriorityAtom::Number(_) => Priority::Number(rank),
-                        orgcst::PriorityAtom::Letter(_) => Priority::Letter(rank as u8 as char),
+                    .map(|rank| match highest {
+                        Priority::Number(_) => Priority::Number(rank as u8),
+                        Priority::Letter(_) => Priority::Letter(rank as u8 as char),
                     })
                     .collect()
             } else {
                 Vec::new()
             };
-            (values, Priority::from_atom(r.default))
+            (values, default)
         }
         _ => (
             vec![
@@ -758,6 +766,9 @@ pub fn set_tags(
     // one group, the last one wins (the most recently added).
     let doc = parse(text, cfg);
     let mut adjusted: Vec<String> = tags.to_vec();
+    // Exclusive groups from the document's `#+TAGS:` lines plus
+    // any merged in from the setup-file chain.
+    let mut exclusive_groups: Vec<Vec<String>> = Vec::new();
     if let Some(declared) = doc.declared_tags() {
         for decl in declared.entries() {
             let orgcst::TagDeclaration::Group(g) = decl else {
@@ -766,25 +777,31 @@ pub fn set_tags(
             if g.kind() != orgcst::TagGroupKind::Exclusive {
                 continue;
             }
-            let members: Vec<String> = g.members().iter().map(|t| t.name().to_string()).collect();
-            // Group members are literal tag names, `@` included when
-            // declared that way (`{ @office @home }`): `@phone` is a
-            // different tag from `phone`, as in Emacs.
-            let hits: Vec<usize> = adjusted
-                .iter()
+            exclusive_groups.push(g.members().iter().map(|t| t.name().to_string()).collect());
+        }
+    }
+    for g in &cfg.setup_tag_groups {
+        exclusive_groups.push(g.members.clone());
+    }
+    for members in &exclusive_groups {
+        let members: &[String] = members;
+        // Group members are literal tag names, `@` included when
+        // declared that way (`{ @office @home }`): `@phone` is a
+        // different tag from `phone`, as in Emacs.
+        let hits: Vec<usize> = adjusted
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| members.iter().any(|m| m.eq_ignore_ascii_case(t)))
+            .map(|(i, _)| i)
+            .collect();
+        if hits.len() > 1 {
+            let keep = *hits.last().unwrap();
+            adjusted = adjusted
+                .into_iter()
                 .enumerate()
-                .filter(|(_, t)| members.iter().any(|m| m.eq_ignore_ascii_case(t)))
-                .map(|(i, _)| i)
+                .filter(|(i, _)| !hits.contains(i) || *i == keep)
+                .map(|(_, t)| t)
                 .collect();
-            if hits.len() > 1 {
-                let keep = *hits.last().unwrap();
-                adjusted = adjusted
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, _)| !hits.contains(i) || *i == keep)
-                    .map(|(_, t)| t)
-                    .collect();
-            }
         }
     }
     let tags: &[String] = &adjusted;
@@ -1782,9 +1799,7 @@ pub fn clock_lines(text: &str, range: std::ops::Range<usize>) -> Vec<ClockLine> 
                 .collect();
             if let Some(start_stamp) = stamps.first() {
                 if let Some(start_minutes) = stamp_absolute_minutes(start_stamp) {
-                    let end_minutes = stamps
-                        .get(1)
-                        .and_then(|s| stamp_absolute_minutes(s));
+                    let end_minutes = stamps.get(1).and_then(|s| stamp_absolute_minutes(s));
                     out.push(ClockLine {
                         start: pos,
                         start_minutes,
@@ -2645,7 +2660,10 @@ mod tests {
             stamp_absolute_minutes("2026-12-23 Thu 12:00"),
             Date::new(2026, 12, 23).map(|d| d.to_days() * 1440 + 720)
         );
-        assert_eq!(stamp_absolute_minutes("2026-12-23"), Date::new(2026, 12, 23).map(|d| d.to_days() * 1440));
+        assert_eq!(
+            stamp_absolute_minutes("2026-12-23"),
+            Date::new(2026, 12, 23).map(|d| d.to_days() * 1440)
+        );
         assert_eq!(stamp_absolute_minutes("bogus"), None);
     }
 

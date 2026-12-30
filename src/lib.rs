@@ -18,6 +18,6 @@ pub mod regexp;
 pub mod spell;
 pub mod table;
 
-pub use config::{AgendaSpan, CoreConfig, LogDone, TodoSequenceCfg};
+pub use config::{AgendaSpan, CoreConfig, LogDone, SetupTagGroupCfg, TodoSequenceCfg};
 pub use date::{Date, DateTime, Unit};
 pub use model::{Entry, EntryRef, Priority, TimestampData};
