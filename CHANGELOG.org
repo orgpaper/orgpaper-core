@@ -9,7 +9,15 @@ All notable changes to this project are documented in this file. The format foll
 
 The file is written in Org syntax, like the rest of the project documentation (=README.org=). Each release is a second-level heading of the form =** [[compare:v<x.y.z>...v<x.y.z>][<x.y.z>]] -- date=, with the version wrapped in a =compare:= link, and =Added=, =Changed= and =Fixed= subsections. Newest releases come first; unreleased changes sit under the =Unreleased= heading.
 
-** [[compare:v0.6.0...HEAD][Unreleased]]
+** [[compare:v0.6.0...v0.7.0][0.7.0]] -- 2026-12-30
+
+*** Added
+
+- Capture =%k= and =%K= expand from the active-clock context on =CaptureCtx= (clocked task title and link; empty when no clock runs, as in Emacs) instead of being refused.
+- Table recalculation can iterate to a fixed point: =table::iterate_table= loops whole-table recalculation until the text stops changing (with a caller-supplied cap) and errors when it does not converge within the cap.
+- =ops::clock_lines= parses =CLOCK:= lines in a byte range (start offset, absolute-minutes interval, open end while running), and =ops::stamp_absolute_minutes= parses inactive stamp contents, for log views and clock reports.
+
+** [[compare:v0.7.0...HEAD][Unreleased]]
 
 ** [[compare:v0.5.1...v0.6.0][0.6.0]] -- 2026-12-27
 
