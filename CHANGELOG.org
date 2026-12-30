@@ -16,6 +16,7 @@ The file is written in Org syntax, like the rest of the project documentation (=
 - Capture =%k= and =%K= expand from the active-clock context on =CaptureCtx= (clocked task title and link; empty when no clock runs, as in Emacs) instead of being refused.
 - Table recalculation can iterate to a fixed point: =table::iterate_table= loops whole-table recalculation until the text stops changing (with a caller-supplied cap) and errors when it does not converge within the cap.
 - =ops::clock_lines= parses =CLOCK:= lines in a byte range (start offset, absolute-minutes interval, open end while running), and =ops::stamp_absolute_minutes= parses inactive stamp contents, for log views and clock reports.
+- =#+SETUPFILE:= chains also merge =#+FILETAGS:=, =#+PROPERTY:= (including =KEY_ALL= defaults), =#+PRIORITIES:= and exclusive =#+TAGS:= groups into entry extraction and tag setting, under the document's own declarations (the service resolves the chain into =CoreConfig= setup fields).
 
 ** [[compare:v0.7.0...HEAD][Unreleased]]
 
