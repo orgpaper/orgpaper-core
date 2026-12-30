@@ -19,7 +19,7 @@ The views are the =AgendaView= enum (agenda.rs):
 | =Search { todo_only, show_done }= | flat matcher hits           | dispatcher =m=/=M=   |
 | =Upcoming { days }=   | next occurrence per entry in window     | custom commands      |
 
-=Span{7}= is the former =Week=; =Span= with =AgendaSpan::anchored= gives day/week/fortnight/month/year spans (the =agenda_span= config key; custom and month/year anchors start on Monday, the 1st and January 1st). =Search= has =todo_only= and =show_done= switches; the FTS body search of the dispatcher =s=/=S= views is service-side, not a core view. =Today= feeds only the modeline text "Agenda N today · M overdue" (=workspace.rs= =refresh_stats=). =Anytime=, =Someday= and =Logbook= remain unimplemented; see "Not implemented" below.
+=Span{7}= is the former =Week=; =Span= with =AgendaSpan::anchored= gives day/week/fortnight/month/year spans (the =agenda_span= config key; custom and month/year anchors start on Monday, the 1st and January 1st). =Search= has =todo_only= and =show_done= switches; the FTS body search of the dispatcher =s=/=S= views is service-side, not a core view. =Today= feeds only the modeline text "Agenda N today · M overdue" (=workspace.rs= =refresh_stats=). =Anytime= and =Someday= remain unimplemented; the Logbook view is app-side (service log items over core parsers); see the feature table below.
 
 * Matchers
 
@@ -94,9 +94,10 @@ The core returns =(entry index, kind, date)= triples. The service (=service.rs= 
 | Stuck projects (=org-agenda-list-stuck-projects=) | done | matcher =stuck_match= (default =+LEVEL=1=), next-action keywords =stuck_next= (default =NEXT=); a project is an entry with =LEVEL=1= descendants and no =stuck_next= descendant |
 | =future_repeats= (=org-agenda-show-future-repeats=) | done | =all=/=next=/=none=, filters repeater occurrences in =Span= and =Upcoming |
 | =AgendaSpan= anchors (day/fortnight/month/year) | done   | =agenda_span= config key, Monday/1st/Jan-1 anchoring |
-| Anytime/Someday/Logbook views              | missing     | not wired                                       |
+| Logbook view (=v l=/=v L=)                  | done (app)  | service-side log items (closed/clock/state) merged into day sections; core parses state/clock lines |
+| Anytime/Someday views                      | missing     | not wired                                       |
 | Search views (tag/regexp/property search)  | done        | matcher + FTS body search                       |
-| Clock report grid (=org-agenda-clockreport=) | non-goal v1 | see app-repo DEFERRED.org                     |
+| Clock report (=org-agenda-clockreport=)    | done (app)  | =v R= appends clocktable rows (service aggregation over core =clock_lines=) |
 | Habits graph                               | non-goal v1 | habit interval (.+1d/3d) round-trips lossless |
 | Effort sorting/report                      | partial     | effort chip + matcher; no sorting strategy    |
 | Diary entries / holidays                   | missing     | diary timestamps dropped in the model         |

@@ -61,7 +61,7 @@ Repeater flip in detail: marking an entry done whose SCHEDULED or DEADLINE repea
 
 Semantics *not* implemented in ops:
 
-- *Log view*: the note lines are written and =state_log_lines= parses them back, but no agenda log view reads them yet (DEFERRED.org in the app repo).
+- *Log view*: the note lines are written and =state_log_lines= parses them back; the app agenda log view (=v l=) reads them service-side.
 - *Effort editing*: =effective_effort()= joins inherited and local =Effort= and the matcher compares it as a duration, but no op sets or edits an effort estimate.
 - Clock *resolution* (clocked-in time display beyond the elapsed chip), refiling rules beyond the app's own commands.
 
@@ -81,7 +81,7 @@ orgcst types the *notation* of a few declarations (TODO sequences with fast keys
 | =#+TITLE:=                                        | generic keyword             | parsed; =OrgService::file_title= reads it, but no UI consumes it today (find-file candidates show plain listings) |
 | =#+CATEGORY:=                                     | generic keyword             | yes agenda category fallback chain (service)                                                 |
 | =#+ARCHIVE:=                                      | generic keyword             | yes archive operations (service)                                                             |
-| =#+SETUPFILE:=                                    | generic keyword             | no - not loaded; declarations inside setup files never apply (DEFERRED.org #1 in app repo)   |
+| =#+SETUPFILE:=                                    | generic keyword             | yes - the service resolves the chain (cycle-safe, depth-capped) and merges TODO sequences, FILETAGS, PROPERTY, PRIORITIES and exclusive TAGS under the document's own declarations |
 | =#+OPTIONS:=                                      | generic keyword             | no - H:/num:/toc:/p:/d: all inert                                                            |
 | =#+STARTUP:=                                      | generic keyword             | partial - =overview=/=folded= fold every heading on load; =content=/=showall=/=showeverything= open all and suppress the drawer default; other values ignored |
 | =#+TOC:=                                          | generic keyword             | no - no generated TOC                                                                        |
