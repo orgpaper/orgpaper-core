@@ -4,7 +4,9 @@
 //! noted: Today dedupes per entry, scheduled/deadline past carry-over is
 //! unbounded (Emacs `org-*-past-days` defaults to 10000), deadline
 //! prewarnings appear only in Today within the warning window, and DONE
-//! entries show only on their exact occurrence date.
+//! entries never appear in Today (Org Paper choice; Emacs shows them
+//! on their exact occurrence date). Today feeds the modeline counters,
+//! so a finished entry must not read as due or overdue there.
 
 use std::collections::HashMap;
 
@@ -327,7 +329,7 @@ pub fn agenda(
                             None => 0,
                         };
                         let visible_from = occ.add_days(delay_days);
-                        if today >= visible_from && !(e.is_done && occ != today) {
+                        if today >= visible_from && !e.is_done {
                             items.push(AgendaItem {
                                 entry: i,
                                 kind: AgendaKind::Scheduled,
@@ -343,13 +345,7 @@ pub fn agenda(
                         let latest = latest_on_or_before(ts, today);
                         let next = next_on_or_after(ts, today);
                         if e.is_done {
-                            if latest == Some(today) {
-                                items.push(AgendaItem {
-                                    entry: i,
-                                    kind: AgendaKind::Deadline,
-                                    date: today,
-                                });
-                            }
+                            // Today counts only open entries.
                         } else if let Some(n) = next {
                             if n <= today.add_days(warning) {
                                 items.push(AgendaItem {
@@ -366,15 +362,7 @@ pub fn agenda(
                             }
                         }
                     } else if let Some(d) = ts.date_parsed() {
-                        if e.is_done {
-                            if d == today {
-                                items.push(AgendaItem {
-                                    entry: i,
-                                    kind: AgendaKind::Deadline,
-                                    date: d,
-                                });
-                            }
-                        } else if d <= today || d <= today.add_days(warning) {
+                        if !e.is_done && (d <= today || d <= today.add_days(warning)) {
                             items.push(AgendaItem {
                                 entry: i,
                                 kind: AgendaKind::Deadline,
@@ -633,6 +621,8 @@ mod tests {
 * TODO RepeaterSched\nSCHEDULED: <2026-12-01 Tue +1w>\n\
 * DONE DoneOld\nSCHEDULED: <2026-12-01 Tue>\n\
 * DONE DoneToday\nSCHEDULED: <2026-12-15 Tue>\n\
+* CANCELED CanceledSchedToday\nSCHEDULED: <2026-12-15 Tue>\n\
+* DONE DoneDeadlineToday\nDEADLINE: <2026-12-15 Tue>\n\
 * TODO BothDates\nSCHEDULED: <2026-12-15 Tue> DEADLINE: <2026-12-15 Tue>\n\
 * TODO PlainTask\n\
 * TODO SomedayTask :someday:\n\
@@ -658,15 +648,19 @@ mod tests {
             "DeadlineSoon",
             "DelayedSched",
             "RepeaterSched",
-            "DoneToday",
             "BothDates",
         ] {
             assert!(ts.contains(&want), "missing {want} in {ts:?}");
         }
+        // Today counts open entries only: a done entry due today is
+        // not due, and a cancelled one is not overdue.
         for notwant in [
             "DeadlineFar",
             "DelayedHidden",
             "DoneOld",
+            "DoneToday",
+            "CanceledSchedToday",
+            "DoneDeadlineToday",
             "PlainTask",
             "CommentedTask",
             "ChildOfCommented",
