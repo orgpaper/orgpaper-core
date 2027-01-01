@@ -9,6 +9,18 @@ All notable changes to this project are documented in this file. The format foll
 
 The file is written in Org syntax, like the rest of the project documentation (=README.org=). Each release is a second-level heading of the form =** [[compare:v<x.y.z>...v<x.y.z>][<x.y.z>]] -- date=, with the version wrapped in a =compare:= link, and =Added=, =Changed= and =Fixed= subsections. Newest releases come first; unreleased changes sit under the =Unreleased= heading.
 
+** [[compare:v0.8.0...HEAD][Unreleased]]
+
+** [[compare:v0.7.0...v0.8.0][0.8.0]] -- 2027-01-01
+
+*** Changed
+
+- The =Today= agenda view counts open entries only: done entries (any done keyword, including =CANCELED=) no longer appear when their occurrence is today. This deviates from Emacs, which shows done entries on their exact date; =Today= feeds the modeline counters, where a finished entry must not read as due. Span and All views are unchanged.
+
+*** Fixed
+
+- =table::iterate_table= returns an =Edited= whose hop chain composes from the original text (every pass contributes its hops). It previously returned only the final pass's edits, so a caller replaying the hops over the input text (as the editor does) got the unchanged text back even though convergence was reported and the final text was correct.
+
 ** [[compare:v0.6.0...v0.7.0][0.7.0]] -- 2026-12-30
 
 *** Added
