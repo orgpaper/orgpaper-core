@@ -1547,6 +1547,12 @@ pub struct IterateOutcome {
 /// cap there is 10). Errors when the table does not converge
 /// within `max_iterations` passes; syntax errors abort as in
 /// [`recalc_table`].
+///
+/// The outcome's `Edited` hops compose from the original `text`:
+/// every pass contributes its hops, so replaying the chain over
+/// the input yields the converged text (returning only the final
+/// pass would replay the already-converged text against the
+/// original and change nothing).
 pub fn iterate_table(
     text: &str,
     cfg: &CoreConfig,
@@ -1555,15 +1561,16 @@ pub fn iterate_table(
 ) -> Result<IterateOutcome, OpError> {
     let mut current = text.to_string();
     let mut warnings: Vec<String> = Vec::new();
+    let mut hops: Vec<orgcst::EditSet> = Vec::new();
     for i in 1..=max_iterations {
         let outcome = recalc_table(&current, cfg, start)?;
         warnings.extend(outcome.warnings);
         let done = outcome.edited.text == current;
-        let edited = outcome.edited;
-        current = edited.text.clone();
+        hops.extend(outcome.edited.hops);
+        current = outcome.edited.text.clone();
         if done {
             return Ok(IterateOutcome {
-                edited,
+                edited: Edited::from_hops(text, hops),
                 warnings,
                 iterations: i,
             });
@@ -2026,6 +2033,29 @@ mod tests {
             "{}",
             out.edited.text
         );
+    }
+
+    #[test]
+    fn iterate_outcome_hops_replay_from_original_text() {
+        // The editor applies an outcome by replaying its hop chain
+        // over the buffer text it started from, so the hops must
+        // compose from the original text — returning only the last
+        // pass's hops (against the already-converged text) would
+        // leave the buffer unchanged despite the convergence report.
+        let src =
+            "* T\n\n| a | b  | c  |\n|---+----+----|\n| 2 | 99 | 99 |\n#+TBLFM: $2=$3*2;$3=$1*10\n";
+        let start = src.find("| a |").unwrap();
+        let out = iterate_table(src, &cfg(), start, 10).unwrap();
+        assert!(
+            out.edited.text.contains("| 2 | 40 | 20 |"),
+            "{}",
+            out.edited.text
+        );
+        let mut replayed = src.to_string();
+        for hop in &out.edited.hops {
+            replayed = hop.apply_to_text(&replayed);
+        }
+        assert_eq!(replayed, out.edited.text);
     }
 
     #[test]
